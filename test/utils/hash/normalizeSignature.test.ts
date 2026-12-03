@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest'
+import { InvalidParameterError } from '../../../src/errors/parameter.js'
 import { version } from '../../../src/errors/version.js'
 import { normalizeSignature } from '../../../src/utils/hash/normalizeSignature.js'
 
@@ -67,6 +68,18 @@ test('function bar(uint foo, address baz)', () => {
   expect(normalizeSignature('function bar(uint foo, address baz)')).toBe(
     'bar(uint256,address)',
   )
+})
+
+test.each([
+  ['function balance( address account)', 'balance(address)'],
+  ['function transfer(  address to, uint amount)', 'transfer(address,uint256)'],
+  ['event Balance( address indexed account)', 'Balance(address)'],
+  [
+    'function submit( ( ( uint id,\n\taddress owner)[] items, bool flag) data)',
+    'submit(((uint256,address)[],bool))',
+  ],
+])('normalizes whitespace before parameter types in %s', (input, expected) => {
+  expect(normalizeSignature(input)).toBe(expected)
 })
 
 test('event Barry(uint foo)', () => {
@@ -158,7 +171,9 @@ test('trim spaces', () => {
 test('error: invalid signatures', () => {
   expect(() => normalizeSignature('bar')).toThrowError(
     expect.objectContaining({
-      name: 'BaseError',
+      name: 'InvalidParameterError',
+      param: 'signature',
+      reason: 'format',
       message: `Unable to normalize signature.
 
 Version: @tronweb3/tviem@${version}`,
@@ -167,7 +182,9 @@ Version: @tronweb3/tviem@${version}`,
 
   expect(() => normalizeSignature('bar(uint foo')).toThrowError(
     expect.objectContaining({
-      name: 'BaseError',
+      name: 'InvalidParameterError',
+      param: 'signature',
+      reason: 'format',
       message: `Unable to normalize signature.
 
 Version: @tronweb3/tviem@${version}`,
@@ -176,7 +193,9 @@ Version: @tronweb3/tviem@${version}`,
 
   expect(() => normalizeSignature('baruint foo)')).toThrowError(
     expect.objectContaining({
-      name: 'BaseError',
+      name: 'InvalidParameterError',
+      param: 'signature',
+      reason: 'format',
       message: `Unable to normalize signature.
 
 Version: @tronweb3/tviem@${version}`,
@@ -185,10 +204,36 @@ Version: @tronweb3/tviem@${version}`,
 
   expect(() => normalizeSignature('bar(uint foo, (uint baz)')).toThrowError(
     expect.objectContaining({
-      name: 'BaseError',
+      name: 'InvalidParameterError',
+      param: 'signature',
+      reason: 'format',
       message: `Unable to normalize signature.
 
 Version: @tronweb3/tviem@${version}`,
     }),
   )
+})
+
+test('error: invalid signatures throw an InvalidParameterError', () => {
+  let error: unknown
+  try {
+    normalizeSignature('bar')
+  } catch (error_) {
+    error = error_
+  }
+  expect(error).toBeInstanceOf(InvalidParameterError)
+  expect(error).toMatchObject({
+    name: 'InvalidParameterError',
+    param: 'signature',
+    reason: 'format',
+  })
+})
+
+test.each([
+  'foo( , uint256)',
+  'foo(uint256, , address)',
+  'foo(uint256, )',
+  'foo((uint256, ))',
+])('rejects missing parameter types in %s', (signature) => {
+  expect(() => normalizeSignature(signature)).toThrow(InvalidParameterError)
 })

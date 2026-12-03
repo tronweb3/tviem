@@ -12,8 +12,7 @@ import {
 import type { Address } from '../../../src/types/address.js'
 import { createMockTransport } from '../../mock/createMockTransport.js'
 
-// pk = 1 (permitted trivial key) → address TMVQGm1qAQYVdetCeGRRkTWYYrLXuHK2HC.
-const pk1 = `0x${'0'.repeat(63)}1` as const
+// The address of pk = 1 (permitted trivial key).
 const caller = 'TMVQGm1qAQYVdetCeGRRkTWYYrLXuHK2HC' as Address
 const pk1Hex = '417e5f4552091a69125d5dfcb7b8c2659029395bdf'
 const contract = 'TA5DvvvmYbS75o3DKtgy2ATAGVHhpFkRLe' as Address
@@ -41,6 +40,14 @@ const call = {
   abi: trc20Abi,
   functionName: 'transfer',
   args: [contract, 1000000n],
+} as const
+
+// The same call against the function declared `payable`, for the tests that
+// attach a call value: the call value options are typed for payable functions
+// only.
+const payableCall = {
+  ...call,
+  abi: [{ ...trc20Abi[0], stateMutability: 'payable' }],
 } as const
 
 function energyMock() {
@@ -79,7 +86,7 @@ test('throws AccountNotFoundError without any account', async () => {
 
 test('falls back to the hoisted client account (bare action)', async () => {
   const { transport, calls } = energyMock()
-  const client = createClient({ transport, account: pk1 })
+  const client = createClient({ transport, account: caller })
 
   await estimateEnergy(client, call)
   expect((calls[0]?.body as { owner_address: string }).owner_address).toBe(
@@ -91,7 +98,11 @@ test('forwards callValue as call_value', async () => {
   const { transport, calls } = energyMock()
   const client = createPublicClient({ transport })
 
-  await client.estimateEnergy({ ...call, account: caller, callValue: 5n })
+  await client.estimateEnergy({
+    ...payableCall,
+    account: caller,
+    callValue: 5n,
+  })
   expect((calls[0]?.body as { call_value?: number }).call_value).toBe(5)
 })
 
@@ -103,7 +114,7 @@ test('accepts callValue at the JSON-safe integer boundary (K2)', async () => {
   const client = createPublicClient({ transport })
 
   await client.estimateEnergy({
-    ...call,
+    ...payableCall,
     account: caller,
     callValue: BigInt(Number.MAX_SAFE_INTEGER),
   })
@@ -118,7 +129,7 @@ test('rejects a callValue beyond the JSON-safe integer range (K2)', async () => 
 
   await expect(
     client.estimateEnergy({
-      ...call,
+      ...payableCall,
       account: caller,
       callValue: BigInt(Number.MAX_SAFE_INTEGER) + 1n,
     }),
@@ -143,7 +154,7 @@ test('forwards callTokenValue + tokenId as call_token_value + token_id', async (
   const client = createPublicClient({ transport })
 
   await client.estimateEnergy({
-    ...call,
+    ...payableCall,
     account: caller,
     callTokenValue: 5n,
     tokenId: 1002000n,
@@ -162,7 +173,7 @@ test('rejects a callTokenValue beyond the JSON-safe integer range (K2)', async (
 
   await expect(
     client.estimateEnergy({
-      ...call,
+      ...payableCall,
       account: caller,
       callTokenValue: BigInt(Number.MAX_SAFE_INTEGER) + 1n,
       tokenId: 1002000n,
@@ -176,7 +187,7 @@ test('rejects a tokenId beyond the JSON-safe integer range (K2)', async () => {
 
   await expect(
     client.estimateEnergy({
-      ...call,
+      ...payableCall,
       account: caller,
       callTokenValue: 5n,
       tokenId: BigInt(Number.MAX_SAFE_INTEGER) + 1n,
@@ -223,6 +234,10 @@ test('a confirmation-run failure ({ result: { message } }) throws ContractFuncti
   expect(err).toBeInstanceOf(ContractFunctionRevertedError)
   expect(err.reason).toBe('REVERT opcode executed')
   expect(err.shortMessage).toContain('"transfer"')
+  // `estimateenergy` reports a message only, so there is no payload to decode.
+  expect(err.data).toBeUndefined()
+  expect(err.raw).toBeUndefined()
+  expect(err.signature).toBeUndefined()
 })
 
 test('a first-run failure ({ result: { code: CONTRACT_EXE_ERROR, message } }) throws ContractFunctionRevertedError', async () => {

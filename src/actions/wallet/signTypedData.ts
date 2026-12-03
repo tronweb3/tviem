@@ -1,5 +1,4 @@
 import type {
-  AccountKey,
   AccountSignTypedDataParameters,
   TronAccount,
 } from '../../accounts/types.js'
@@ -13,17 +12,23 @@ import {
   type ParseAccountErrorType,
   parseAccount,
 } from '../../types/account.js'
-import type { Signature } from '../../utils/signature/sign.js'
+import type { Address } from '../../types/address.js'
+import type { Hex } from '../../types/misc.js'
 import type { SignTypedDataErrorType as SignTypedDataErrorType_account } from '../../utils/signature/signTypedData.js'
+import {
+  type AssertSigningAccountErrorType,
+  assertSigningAccount,
+} from '../utils/assertSigningAccount.js'
 
 export type SignTypedDataParameters = AccountSignTypedDataParameters & {
   /** The signing account (falls back to `client.account`). */
-  account?: TronAccount | AccountKey | undefined
+  account?: TronAccount | Address | undefined
 }
-export type SignTypedDataReturnType = Signature
+export type SignTypedDataReturnType = Hex
 
 export type SignTypedDataErrorType =
   | AccountNotFoundErrorType
+  | AssertSigningAccountErrorType
   | ParseAccountErrorType
   | SignTypedDataErrorType_account
   | ErrorType
@@ -37,7 +42,7 @@ export type SignTypedDataErrorType =
  * @param client The Client to use.
  * @param parameters The TIP-712 `domain` / `types` / `primaryType` /
  * `message`, optional `account`.
- * @returns The TRON-wire {@link Signature}.
+ * @returns The `0x`-prefixed 65-byte signature (`r ++ s ++ v`).
  */
 export async function signTypedData(
   client: Client,
@@ -46,5 +51,6 @@ export async function signTypedData(
   const { account: source = client.account, ...rest } = parameters
   if (!source) throw new AccountNotFoundError()
   const account = parseAccount(source)
-  return account.signTypedData(rest)
+  assertSigningAccount(account)
+  return await account.signTypedData(rest)
 }

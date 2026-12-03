@@ -1,4 +1,7 @@
-import { BaseError, type BaseErrorType } from '../../errors/base.js'
+import {
+  InvalidParameterError,
+  type InvalidParameterErrorType,
+} from '../../errors/parameter.js'
 import type { ErrorType } from '../../errors/utils.js'
 import type { ByteArray, Hex, SignableMessage } from '../../types/misc.js'
 import { type ConcatErrorType, concat } from '../data/concat.js'
@@ -20,7 +23,7 @@ export const presignMessagePrefix = '\x19TRON Signed Message:\n'
 
 export type HashMessageErrorType =
   | AssertHexBytesErrorType
-  | BaseErrorType
+  | InvalidParameterErrorType
   | ConcatErrorType
   | HexToBytesErrorType
   | StringToBytesErrorType
@@ -32,8 +35,9 @@ export type HashMessageErrorType =
  * `keccak256("\x19TRON Signed Message:\n" ++ len ++ message)`,
  * where `len` is the decimal byte-length of `message` as ASCII.
  *
- * A `string` is encoded as UTF-8 (length measured in bytes, not code points);
- * pass `{ raw }` to hash arbitrary bytes as-is.
+ * A `string` is encoded as UTF-8, with length measured in bytes.
+ * Pass `{ raw }` to hash arbitrary bytes as-is. Each byte must be an integer
+ * from 0 to 255.
  *
  * @param message The message to hash — a UTF-8 string or `{ raw: Hex | bytes }`.
  * @returns The `0x`-prefixed 32-byte digest.
@@ -60,13 +64,43 @@ export function hashMessage<to extends 'hex' | 'bytes' = 'hex'>(
       // unprefixed string — either digest is over bytes the caller never
       // wrote, yet is perfectly signable.
       if (!isHex(raw))
-        throw new BaseError(
+        throw new InvalidParameterError(
           `Invalid raw message: expected a 0x-prefixed hex string, got "${raw}".`,
+          { param: 'message.raw', reason: 'format' },
         )
       assertHexBytes(raw)
       return hexToBytes(raw)
     }
-    return raw
+    const length =
+      typeof raw === 'object' && raw !== null ? raw.length : undefined
+    if (typeof length !== 'number')
+      throw new InvalidParameterError(
+        'Invalid raw message: expected a 0x-prefixed hex string or bytes.',
+        { param: 'message.raw', reason: 'type' },
+      )
+    if (!Number.isSafeInteger(length) || length < 0)
+      throw new InvalidParameterError(
+        'Raw message length must be a non-negative safe integer.',
+        { param: 'message.raw', reason: 'range' },
+      )
+
+    const bytes = new Uint8Array(length)
+    for (let index = 0; index < length; index++) {
+      // Validate and copy the same value, including for accessor properties.
+      const byte = Object.hasOwn(raw, index) ? raw[index] : undefined
+      if (
+        typeof byte !== 'number' ||
+        !Number.isInteger(byte) ||
+        byte < 0 ||
+        byte > 255
+      )
+        throw new InvalidParameterError(
+          `Raw message byte at index ${index} must be an integer from 0 to 255.`,
+          { param: 'message.raw', reason: 'format' },
+        )
+      bytes[index] = byte
+    }
+    return bytes
   })()
   const prefixBytes = stringToBytes(
     `${presignMessagePrefix}${messageBytes.length}`,

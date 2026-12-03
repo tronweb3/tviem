@@ -1,8 +1,11 @@
 import type { SignableTransaction } from '../../accounts/types.js'
 import type { Client } from '../../clients/createClient.js'
 import type { RequestErrorType } from '../../clients/transports/http.js'
-import { BaseError, type BaseErrorType } from '../../errors/base.js'
-import type { TransactionTamperedErrorType } from '../../errors/rpc.js'
+import {
+  MissingFieldError,
+  type MissingFieldErrorType,
+} from '../../errors/parameter.js'
+import type { TransactionMismatchErrorType } from '../../errors/rpc.js'
 import type { ErrorType } from '../../errors/utils.js'
 import type { Address, AddressInput } from '../../types/address.js'
 import {
@@ -45,12 +48,12 @@ export type GetApprovedListReturnType = {
 }
 
 export type GetApprovedListErrorType =
-  | BaseErrorType
   | CanonicalizeTransactionErrorType
   | CloneTransactionErrorType
+  | MissingFieldErrorType
   | RequestErrorType
   | ToBase58ErrorType
-  | TransactionTamperedErrorType
+  | TransactionMismatchErrorType
   | ErrorType
 
 type RawApprovedList = {
@@ -69,10 +72,10 @@ type RawApprovedList = {
  *
  * Node echo: like {@link getSignWeight}, the node's echoed transaction is
  * asserted to match the local one byte-for-byte (throwing
- * {@link TransactionTamperedError} otherwise), and the returned `transaction`
- * is always the local copy — never the node's. Also like it, the triple is
- * integrity-checked first and `raw_data` is sent as the canonical rendering of
- * the checked bytes (see {@link canonicalizeTransaction}).
+ * {@link TransactionMismatchError} otherwise), and the returned `transaction`
+ * is always the local copy. {@link canonicalizeTransaction} decodes
+ * `raw_data_hex` to produce the `raw_data` sent in java-tron's `visible: false`
+ * format.
  *
  * A failure verdict — `SIGNATURE_FORMAT_ERROR`, `COMPUTE_ADDRESS_ERROR`,
  * `OTHER_ERROR` — throws the transport's `TronContractValidateError`,
@@ -92,21 +95,15 @@ export async function getApprovedList(
   // request body and the echo assertion are three separate reads of the
   // caller's object with an `await` between the last two. Read live, the
   // assertion would compare the node's echo against whatever the object says
-  // by then rather than against what was sent — accusing an honest node, or
-  // passing a forged echo the object has come to match.
+  // by then rather than against what was sent.
   const snapshot = cloneTransaction(parameters.transaction)
 
   if (!snapshot.raw_data_hex || !snapshot.txID)
-    throw new BaseError(
+    throw new MissingFieldError(
       'getApprovedList requires a built transaction carrying `raw_data_hex` and `txID` (sign or multiSign it first).',
+      { field: !snapshot.raw_data_hex ? 'raw_data_hex' : 'txID' },
     )
 
-  // The same relay boundary as broadcast: the node rebuilds the transaction
-  // from `raw_data`, read as `visible: false` JSON. The triple is checked and
-  // `raw_data` re-derived from the checked bytes, so a spelling the signing
-  // paths accept but the node does not (Base58, `0x` EVM, raw bytes) is never
-  // sent verbatim — and a drifted model is refused here rather than inspected
-  // by the node and reported back as a tampered echo.
   const transaction = canonicalizeTransaction(snapshot)
 
   // A real node reports `SUCCESS` as `code` alone (or omits it), which the

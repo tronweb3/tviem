@@ -6,6 +6,16 @@ export {
   parseAccount,
 } from '../types/account.js'
 export {
+  type SignMessageErrorType,
+  type SignMessageParameters,
+  signMessage,
+} from '../utils/signature/signMessage.js'
+export {
+  type SignTypedDataErrorType,
+  type SignTypedDataParameters,
+  signTypedData,
+} from '../utils/signature/signTypedData.js'
+export {
   type GenerateMnemonicErrorType,
   generateMnemonic,
 } from './generateMnemonic.js'
@@ -29,12 +39,12 @@ export {
 } from './privateKeyToAccount.js'
 export { type ToAccountErrorType, toAccount } from './toAccount.js'
 export type {
-  AccountKey,
   AccountMultiSignFn,
   AccountMultiSignOptions,
   AccountSignMessageParameters,
   AccountSignTypedDataParameters,
   AccountSource,
+  JsonRpcAccount,
   SignableMessage,
   SignableTransaction,
   TronAccount,

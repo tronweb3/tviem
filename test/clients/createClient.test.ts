@@ -20,8 +20,8 @@ const transport: Transport = () =>
 
 const chainWith = (blockTime: number) => ({ blockTime }) as unknown as Chain
 
-// pk=1 → a well-known local account (see privateKeyToAccount).
-const pk1 = '0x0000000000000000000000000000000000000000000000000000000000000001'
+// The address of pk=1 (see privateKeyToAccount).
+const address = 'TMVQGm1qAQYVdetCeGRRkTWYYrLXuHK2HC' as const
 
 test('default fields', () => {
   const client = createClient({ transport })
@@ -34,7 +34,6 @@ test('default fields', () => {
   expect(typeof client.request).toBe('function')
   // no chain → blockTime 3000 → ⌊1500⌋ clamped to [500, 3000] = 1500
   expect(client.pollingInterval).toBe(1500)
-  expect(client.cacheTime).toBe(1500)
 })
 
 test('pollingInterval clamps around ⌊blockTime / 2⌋', () => {
@@ -52,26 +51,26 @@ test('pollingInterval clamps around ⌊blockTime / 2⌋', () => {
   ).toBe(3000)
 })
 
-test('explicit pollingInterval / cacheTime override defaults', () => {
-  const client = createClient({
-    cacheTime: 111,
-    pollingInterval: 222,
-    transport,
-  })
+test('an explicit pollingInterval overrides the default', () => {
+  const client = createClient({ pollingInterval: 222, transport })
   expect(client.pollingInterval).toBe(222)
-  expect(client.cacheTime).toBe(111)
 })
 
-test('cacheTime defaults to pollingInterval', () => {
-  const client = createClient({ pollingInterval: 777, transport })
-  expect(client.cacheTime).toBe(777)
+test('the client has no cacheTime option or property', () => {
+  const client = createClient({
+    pollingInterval: 777,
+    transport,
+    // @ts-expect-error — `cacheTime` is not a client option
+    cacheTime: 111,
+  })
+  expect('cacheTime' in client).toBe(false)
+  // @ts-expect-error — `cacheTime` is not a client property
+  expect(client.cacheTime).toBeUndefined()
 })
 
-test('account is parsed from a private-key string', () => {
-  const client = createClient({ account: pk1, transport })
-  expect(client.account?.type).toBe('local')
-  expect(client.account?.source).toBe('privateKey')
-  expect(client.account?.address).toBe('TMVQGm1qAQYVdetCeGRRkTWYYrLXuHK2HC')
+test('account is parsed from an address string', () => {
+  const client = createClient({ account: address, transport })
+  expect(client.account).toEqual({ address, type: 'json-rpc' })
 })
 
 test('transport is flattened into { ...config, ...value }', () => {

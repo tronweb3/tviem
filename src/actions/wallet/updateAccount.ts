@@ -1,4 +1,4 @@
-import type { AccountKey, TronAccount } from '../../accounts/types.js'
+import type { TronAccount } from '../../accounts/types.js'
 import type { Client } from '../../clients/createClient.js'
 import {
   AccountNotFoundError,
@@ -9,6 +9,7 @@ import {
   type ParseAccountErrorType,
   parseAccount,
 } from '../../types/account.js'
+import type { Address } from '../../types/address.js'
 import {
   type AddressToHexErrorType,
   addressToHex,
@@ -22,8 +23,8 @@ import {
   ContractType,
   contractTypeUrlPrefix,
 } from '../../utils/transaction/registry.js'
-import type { RawContract } from '../../utils/transaction/serializeRawData.js'
-import type { AccountUpdateContract } from '../../utils/transaction/types.js'
+import type { RawContractInput } from '../../utils/transaction/serializeRawData.js'
+import type { AccountUpdateContractInput } from '../../utils/transaction/types.js'
 import {
   type BuildAndBroadcastErrorType,
   type BuildAndBroadcastReturnType,
@@ -38,8 +39,12 @@ import {
 } from './utils/buildTransaction.js'
 
 export type UpdateAccountParameters = {
-  /** The signing account (falls back to `client.account`). */
-  account?: TronAccount | AccountKey | undefined
+  /**
+   * The owner account (falls back to `client.account`). Signing needs
+   * a local account; the `build*` form only reads its address, so an
+   * address string works there.
+   */
+  account?: TronAccount | Address | undefined
   /**
    * New account name (`account_name`). Dual-form ("flex"): plain text is
    * UTF-8 encoded; a `0x`-prefixed value is hex.
@@ -58,7 +63,7 @@ export type UpdateAccountParameters = {
    */
   expirationMs?: bigint | number | undefined
   /**
-   * Optional memo written to `raw_data.data` (hex or raw bytes). Enters the
+   * Optional memo written to `raw_data.data` (`0x` hex or bytes). Enters the
    * signed bytes; the chain charges a memo fee (`getMemoFee`, 1 TRX on
    * mainnet and Nile) on top of the transaction's normal costs.
    */
@@ -92,7 +97,7 @@ export type BuildUpdateAccountErrorType =
 function assemble(
   client: Client,
   parameters: UpdateAccountParameters,
-): { account: TronAccount; contract: RawContract } {
+): { account: TronAccount; contract: RawContractInput } {
   const { accountName } = parameters
 
   // Resolve the owner/signing account (per-call, else hoisted on the Client).
@@ -100,12 +105,12 @@ function assemble(
   if (!source) throw new AccountNotFoundError()
   const account = parseAccount(source)
 
-  const value: AccountUpdateContract = {
+  const value: AccountUpdateContractInput = {
     account_name: flexToHex(accountName),
     owner_address: addressToHex(account.address),
   }
 
-  const contract: RawContract = {
+  const contract: RawContractInput = {
     type: ContractType.AccountUpdateContract,
     parameter: {
       type_url: `${contractTypeUrlPrefix}AccountUpdateContract`,

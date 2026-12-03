@@ -1,6 +1,9 @@
-import type { AccountKey, TronAccount } from '../../accounts/types.js'
+import type { TronAccount } from '../../accounts/types.js'
 import type { Client } from '../../clients/createClient.js'
-import { BaseError, type BaseErrorType } from '../../errors/base.js'
+import {
+  InvalidParameterError,
+  type InvalidParameterErrorType,
+} from '../../errors/parameter.js'
 import {
   AccountNotFoundError,
   type AccountNotFoundErrorType,
@@ -10,6 +13,7 @@ import {
   type ParseAccountErrorType,
   parseAccount,
 } from '../../types/account.js'
+import type { Address } from '../../types/address.js'
 import {
   type AddressToHexErrorType,
   addressToHex,
@@ -18,8 +22,8 @@ import {
   ContractType,
   contractTypeUrlPrefix,
 } from '../../utils/transaction/registry.js'
-import type { RawContract } from '../../utils/transaction/serializeRawData.js'
-import type { UpdateBrokerageContract } from '../../utils/transaction/types.js'
+import type { RawContractInput } from '../../utils/transaction/serializeRawData.js'
+import type { UpdateBrokerageContractInput } from '../../utils/transaction/types.js'
 import {
   type BuildAndBroadcastErrorType,
   type BuildAndBroadcastReturnType,
@@ -34,8 +38,12 @@ import {
 } from './utils/buildTransaction.js'
 
 export type UpdateBrokerageParameters = {
-  /** The signing (witness) account (falls back to `client.account`). */
-  account?: TronAccount | AccountKey | undefined
+  /**
+   * The owner (witness) account (falls back to `client.account`). Signing needs
+   * a local account; the `build*` form only reads its address, so an
+   * address string works there.
+   */
+  account?: TronAccount | Address | undefined
   /** New brokerage percentage the SR keeps for its voters, 0..100. */
   brokerage: number
   /**
@@ -51,7 +59,7 @@ export type UpdateBrokerageParameters = {
    */
   expirationMs?: bigint | number | undefined
   /**
-   * Optional memo written to `raw_data.data` (hex or raw bytes). Enters the
+   * Optional memo written to `raw_data.data` (`0x` hex or bytes). Enters the
    * signed bytes; the chain charges a memo fee (`getMemoFee`, 1 TRX on
    * mainnet and Nile) on top of the transaction's normal costs.
    */
@@ -61,7 +69,7 @@ export type UpdateBrokerageReturnType = BuildAndBroadcastReturnType
 
 export type UpdateBrokerageErrorType =
   | AccountNotFoundErrorType
-  | BaseErrorType
+  | InvalidParameterErrorType
   | BuildAndBroadcastErrorType
   | ParseAccountErrorType
   | AddressToHexErrorType
@@ -75,7 +83,7 @@ export type BuildUpdateBrokerageReturnType = BuildTransactionReturnType
 
 export type BuildUpdateBrokerageErrorType =
   | AccountNotFoundErrorType
-  | BaseErrorType
+  | InvalidParameterErrorType
   | BuildTransactionErrorType
   | ParseAccountErrorType
   | AddressToHexErrorType
@@ -85,7 +93,7 @@ export type BuildUpdateBrokerageErrorType =
 function assemble(
   client: Client,
   parameters: UpdateBrokerageParameters,
-): { account: TronAccount; contract: RawContract } {
+): { account: TronAccount; contract: RawContractInput } {
   const { brokerage } = parameters
 
   // Resolve the owner/signing account (per-call, else hoisted on the Client).
@@ -98,16 +106,17 @@ function assemble(
   // representation and would otherwise escape `BigInt()` as a raw RangeError
   // from the protobuf writer.
   if (!Number.isInteger(brokerage) || brokerage < 0 || brokerage > 100)
-    throw new BaseError(
+    throw new InvalidParameterError(
       `Invalid brokerage: ${brokerage}. Expected an integer percentage in [0, 100].`,
+      { param: 'brokerage', reason: 'range' },
     )
 
-  const value: UpdateBrokerageContract = {
+  const value: UpdateBrokerageContractInput = {
     owner_address: addressToHex(account.address),
     brokerage,
   }
 
-  const contract: RawContract = {
+  const contract: RawContractInput = {
     type: ContractType.UpdateBrokerageContract,
     parameter: {
       type_url: `${contractTypeUrlPrefix}UpdateBrokerageContract`,

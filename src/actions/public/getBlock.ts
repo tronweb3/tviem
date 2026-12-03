@@ -1,11 +1,14 @@
 import type { Client } from '../../clients/createClient.js'
 import type { RequestErrorType } from '../../clients/transports/http.js'
-import { BaseError, type BaseErrorType } from '../../errors/base.js'
 import {
+  InvalidParameterError,
+  type InvalidParameterErrorType,
+} from '../../errors/parameter.js'
+import {
+  BlockMismatchError,
+  type BlockMismatchErrorType,
   BlockNotFoundError,
   type BlockNotFoundErrorType,
-  BlockTamperedError,
-  type BlockTamperedErrorType,
   type TronRpcErrorType,
 } from '../../errors/rpc.js'
 import type { ErrorType } from '../../errors/utils.js'
@@ -31,9 +34,9 @@ export type GetBlockParameters = {
 export type GetBlockReturnType = Block
 
 export type GetBlockErrorType =
-  | BaseErrorType
   | BlockNotFoundErrorType
-  | BlockTamperedErrorType
+  | BlockMismatchErrorType
+  | InvalidParameterErrorType
   | RequestErrorType
   | ToBase58ErrorType
   | TronRpcErrorType
@@ -48,7 +51,7 @@ export type GetBlockErrorType =
  * @returns The formatted block.
  * @throws {BlockNotFoundError} If the node returns an empty body (unknown block).
  * @throws {TronRpcError} If the node returns a malformed block body.
- * @throws {BlockTamperedError} If the returned block is not at the requested height.
+ * @throws {BlockMismatchError} If the returned block is not at the requested height.
  */
 export async function getBlock(
   client: Client,
@@ -58,11 +61,18 @@ export async function getBlock(
   // `NaN` and infinities before anything reaches the node. `isSafeInteger`
   // (not `isInteger`) also rejects anything past 2^53 - 1, where `Number()`
   // rounds — a bigint that loses precision always lands on an unsafe integer,
-  // so the node can never be asked for a different height than the caller gave.
+  // so the height sent to the node is exactly the caller's `blockNumber`.
+  // `Number(null)` is 0, the genesis height; `null` is not a block number.
+  if (blockNumber === null)
+    throw new InvalidParameterError(
+      'Invalid blockNumber: null. Expected a non-negative safe-integer block height.',
+      { param: 'blockNumber', reason: 'type' },
+    )
   const num = Number(blockNumber)
   if (!Number.isSafeInteger(num) || num < 0)
-    throw new BaseError(
+    throw new InvalidParameterError(
       `Invalid blockNumber: ${blockNumber}. Expected a non-negative safe-integer block height.`,
+      { param: 'blockNumber', reason: 'range' },
     )
   const response = await client.request<RawBlock>({
     node: confirmed ? 'solidity' : 'full',
@@ -73,10 +83,10 @@ export async function getBlock(
   if (isEmptyResponse(response)) throw new BlockNotFoundError({ blockNumber })
   assertBlockResponse(response, 'getblockbynum')
   const block = formatBlock(response)
-  // Fail closed on substitution: the block the node answered with must sit at
-  // the height that was asked for.
+  // The block the node answered with must sit at the height that was asked
+  // for.
   if (block.number !== BigInt(num))
-    throw new BlockTamperedError({
+    throw new BlockMismatchError({
       path: 'getblockbynum',
       requestedBlockNumber: num,
       returnedBlockNumber: block.number,

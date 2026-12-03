@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest'
 import { getLogs } from '../../../src/actions/public/getLogs.js'
 import { createPublicClient } from '../../../src/clients/createPublicClient.js'
+import { InvalidParameterError } from '../../../src/errors/parameter.js'
 import { TronRpcError } from '../../../src/errors/rpc.js'
 import { toEventSelector } from '../../../src/utils/hash/toEventSelector.js'
 import { createMockTransport } from '../../mock/createMockTransport.js'
@@ -133,6 +134,48 @@ test('accepts an address list and numeric blocks', async () => {
   })
 })
 
+test.each([
+  ['alone', {}],
+  ['with a block range', { fromBlock: 100, toBlock: 200 }],
+  ['with a block hash', { blockHash }],
+  ['with an event and args', { event: transferEvent, args: { to } }],
+  ['with an events list', { events: [transferEvent, approvalEvent] }],
+])('rejects an empty address list %s, before any request', async (_, rest) => {
+  const { client, calls } = mock([rawLog])
+  const err = await getLogs(client, { address: [], ...rest } as never).catch(
+    (e) => e,
+  )
+  expect(err).toBeInstanceOf(InvalidParameterError)
+  expect(err.param).toBe('address')
+  expect(err.reason).toBe('range')
+  expect(calls).toHaveLength(0)
+})
+
+test('without an address the filter has no address key', async () => {
+  for (const parameters of [{}, { address: undefined }, { fromBlock: 100 }]) {
+    const { client, calls } = mock([])
+    await getLogs(client, parameters)
+    const [filter] = (calls[0]?.body as { params: unknown[] }).params
+    expect(filter).not.toHaveProperty('address')
+  }
+})
+
+test('a single address and a one-entry list are sent as given', async () => {
+  const single = mock([])
+  await getLogs(single.client, { address: usdt })
+  expect(
+    (single.calls[0]?.body as { params: { address: unknown }[] }).params[0]
+      ?.address,
+  ).toBe(usdtEvm)
+
+  const list = mock([])
+  await getLogs(list.client, { address: [usdt] })
+  expect(
+    (list.calls[0]?.body as { params: { address: unknown }[] }).params[0]
+      ?.address,
+  ).toEqual([usdtEvm])
+})
+
 test('event + args: encodes the topic filter and decodes the logs', async () => {
   const { client, calls } = mock([rawLog])
 
@@ -210,6 +253,24 @@ test('events: filters on a topic0 OR-list and decodes per log', async () => {
   expect(filter).toEqual({ topics: [[transferTopic, approvalTopic]] })
   expect(logs[0]?.eventName).toBe('Transfer')
   expect(logs[0]?.args).toEqual({ from, to, value: 7_561_729n })
+})
+
+test.each([
+  ['event', { event: transferEvent }],
+  ['events', { events: [transferEvent, approvalEvent], strict: true }],
+] as const)('decodes an uppercase RPC topic0 with the %s filter', async (_name, filter) => {
+  const topic0 = `0x${transferTopic.slice(2).toUpperCase()}`
+  const topics = [topic0, ...rawLog.topics.slice(1)]
+  const { client } = mock([{ ...rawLog, topics }])
+
+  const logs = await getLogs(client, filter)
+
+  expect(logs).toHaveLength(1)
+  expect(logs[0]).toMatchObject({
+    topics,
+    eventName: 'Transfer',
+    args: { from, to, value: 7_561_729n },
+  })
 })
 
 test('passes a raw topics filter through unchanged', async () => {
@@ -368,6 +429,15 @@ test('blockHash restricts to one block and rejects a block range', async () => {
       toBlock: 'latest',
     } as never),
   ).rejects.toThrow('`blockHash` cannot be used together')
+
+  const err = (await getLogs(client, {
+    blockHash,
+    fromBlock: 1n,
+  } as never).catch((e) => e)) as InvalidParameterError
+  expect(err).toBeInstanceOf(InvalidParameterError)
+  expect(err.name).toBe('InvalidParameterError')
+  expect(err.param).toBe('blockHash')
+  expect(err.reason).toBe('conflict')
 })
 
 test('throws a TronRpcError on a JSON-RPC error response', async () => {
@@ -398,7 +468,44 @@ test('a log without blockTimestamp omits the field', async () => {
   expect(log && 'blockTimestamp' in log).toBe(false)
 })
 
-test('an absent result formats to an empty log list', async () => {
-  const { client } = mock(undefined)
-  expect(await getLogs(client)).toEqual([])
+test.each([
+  { name: 'an empty object', response: {} },
+  { name: 'a missing result', response: { jsonrpc: '2.0', id: 1 } },
+  { name: 'a null result', response: { result: null } },
+  { name: 'a non-array result', response: { result: {} } },
+  { name: 'a null response body', response: null },
+])('throws a TronRpcError for $name', async ({ response }) => {
+  const { transport } = createMockTransport({
+    responses: { '/jsonrpc': { response } },
+  })
+  const client = createPublicClient({ transport })
+  await expect(
+    getLogs(client, { fromBlock: 100n, toBlock: 200n }),
+  ).rejects.toThrow(TronRpcError)
+})
+
+test('returns an empty log list for an explicit empty result array', async () => {
+  const { client } = mock([])
+  expect(await getLogs(client, { fromBlock: 100n, toBlock: 200n })).toEqual([])
+})
+
+test('a log without topics is dropped by an event filter and kept without one', async () => {
+  const { topics: _dropped, ...withoutTopics } = rawLog
+
+  // No selector to match the given events against, in either mode.
+  const lenient = mock([withoutTopics])
+  expect(await getLogs(lenient.client, { event: transferEvent })).toEqual([])
+  const strict = mock([withoutTopics])
+  expect(
+    await getLogs(strict.client, {
+      events: [transferEvent, approvalEvent],
+      strict: true,
+    }),
+  ).toEqual([])
+
+  // Without `event` / `events` the log is returned, with empty topics.
+  const plain = mock([withoutTopics])
+  const [log] = await getLogs(plain.client)
+  expect(log?.topics).toEqual([])
+  expect(log && 'eventName' in log).toBe(false)
 })

@@ -1,15 +1,25 @@
-import type { AccountKey, TronAccount } from '../../accounts/types.js'
+import type { TronAccount } from '../../accounts/types.js'
 import type { Client } from '../../clients/createClient.js'
-import { BaseError, type BaseErrorType } from '../../errors/base.js'
+import {
+  InvalidParameterError,
+  type InvalidParameterErrorType,
+  MissingFieldError,
+  type MissingFieldErrorType,
+} from '../../errors/parameter.js'
 import {
   AccountNotFoundError,
   type AccountNotFoundErrorType,
 } from '../../errors/rpc.js'
+import {
+  PermissionError,
+  type PermissionErrorType,
+} from '../../errors/transaction.js'
 import type { ErrorType } from '../../errors/utils.js'
 import {
   type ParseAccountErrorType,
   parseAccount,
 } from '../../types/account.js'
+import type { Address } from '../../types/address.js'
 import {
   type AddressToHexErrorType,
   addressToHex,
@@ -19,13 +29,13 @@ import {
   ContractType,
   contractTypeUrlPrefix,
 } from '../../utils/transaction/registry.js'
-import type { RawContract } from '../../utils/transaction/serializeRawData.js'
+import type { RawContractInput } from '../../utils/transaction/serializeRawData.js'
 import {
-  type AccountPermissionUpdateContract,
+  type AccountPermissionUpdateContractInput,
   type BytesInput,
   type Int64,
-  type Permission,
-  type PermissionKey,
+  type PermissionKeyInput,
+  type PermissionMessageInput,
   PermissionType,
 } from '../../utils/transaction/types.js'
 import {
@@ -49,11 +59,11 @@ import {
  */
 export type PermissionInput = {
   /** Permission name (informational, e.g. `'owner'`). */
-  permission_name?: string | undefined
+  permissionName?: string | undefined
   /** Combined signature weight required to authorize an operation (`int64`). */
   threshold: Int64
   /** Signer keys and their weights (`{ address, weight }`) — at least one. */
-  keys: PermissionKey[]
+  keys: PermissionKeyInput[]
 }
 
 /**
@@ -77,7 +87,7 @@ export type ActivePermissionInput = PermissionInput & {
 
 export type AccountPermissionUpdateParameters = {
   /** The account whose permissions are being updated (falls back to `client.account`). */
-  account?: TronAccount | AccountKey | undefined
+  account?: TronAccount | Address | undefined
   /**
    * The new owner permission. Required: the update replaces the account's
    * whole permission set, so java-tron rejects a contract without it.
@@ -100,7 +110,7 @@ export type AccountPermissionUpdateParameters = {
    */
   expirationMs?: bigint | number | undefined
   /**
-   * Optional memo written to `raw_data.data` (hex or raw bytes). Enters the
+   * Optional memo written to `raw_data.data` (`0x` hex or bytes). Enters the
    * signed bytes; the chain charges a memo fee (`getMemoFee`, 1 TRX on
    * mainnet and Nile) on top of the transaction's normal costs.
    */
@@ -110,7 +120,9 @@ export type AccountPermissionUpdateReturnType = BuildAndBroadcastReturnType
 
 export type AccountPermissionUpdateErrorType =
   | AccountNotFoundErrorType
-  | BaseErrorType
+  | InvalidParameterErrorType
+  | MissingFieldErrorType
+  | PermissionErrorType
   | BuildAndBroadcastErrorType
   | ParseAccountErrorType
   | AddressToHexErrorType
@@ -125,7 +137,9 @@ export type BuildAccountPermissionUpdateReturnType = BuildTransactionReturnType
 
 export type BuildAccountPermissionUpdateErrorType =
   | AccountNotFoundErrorType
-  | BaseErrorType
+  | InvalidParameterErrorType
+  | MissingFieldErrorType
+  | PermissionErrorType
   | BuildTransactionErrorType
   | ParseAccountErrorType
   | AddressToHexErrorType
@@ -133,25 +147,40 @@ export type BuildAccountPermissionUpdateErrorType =
 
 /**
  * Validates a permission input and assembles the codec model for its slot.
- * Fields are picked explicitly: stray model fields on the caller's object
- * (`type`, `parent_id`, or `operations` on an owner/witness permission, which
- * java-tron forbids) must not ride into the signed bytes.
+ * Fields are picked explicitly: other fields on the caller's object (`type`,
+ * `parent_id`, or `id` / `operations` on an owner/witness permission) are not
+ * carried into the model, so a permission formatted by `getAccount` or
+ * `getSignWeight` is accepted as it is. The name is read from
+ * `permissionName` only; a defined `permission_name` (the wire model's
+ * spelling) throws as an unknown field.
  */
 function toPermission(
   input: PermissionInput,
   slot: string,
   type: PermissionType,
-): Permission {
+): PermissionMessageInput {
   if (input.threshold === undefined || input.threshold === null)
-    throw new BaseError(`Invalid ${slot} permission: missing \`threshold\`.`)
+    throw new MissingFieldError(
+      `Invalid ${slot} permission: missing \`threshold\`.`,
+      { field: `${slot}.threshold` },
+    )
   if (!Array.isArray(input.keys) || input.keys.length === 0)
-    throw new BaseError(
+    throw new InvalidParameterError(
       `Invalid ${slot} permission: \`keys\` must carry at least one signer.`,
+      {
+        param: `${slot}.keys`,
+        reason: Array.isArray(input.keys) ? 'range' : 'type',
+      },
+    )
+  if ((input as { permission_name?: unknown }).permission_name !== undefined)
+    throw new InvalidParameterError(
+      `Invalid ${slot} permission: unknown field \`permission_name\` (the permission name is passed as \`permissionName\`).`,
+      { param: 'permission_name', reason: 'unknown-field' },
     )
   return {
     type,
-    ...(input.permission_name !== undefined
-      ? { permission_name: input.permission_name }
+    ...(input.permissionName !== undefined
+      ? { permission_name: input.permissionName }
       : {}),
     threshold: input.threshold,
     // Pinned to hex here, synchronously: the codec first reads the model after
@@ -169,7 +198,7 @@ function toActivePermission(
   input: ActivePermissionInput,
   slot: string,
   index: number,
-): Permission {
+): PermissionMessageInput {
   const permission = toPermission(input, slot, PermissionType.ACTIVE)
   const { id, operations } = input
   // The chain stores actives by position: `AccountCapsule.updatePermissions`
@@ -180,12 +209,14 @@ function toActivePermission(
   // say. Refuse the mismatch; an omitted id is fine (the chain assigns i + 2).
   const expectedId = index + 2
   if (id !== undefined && id !== expectedId)
-    throw new BaseError(
+    throw new PermissionError(
       `Invalid ${slot} permission: \`id\` must be ${expectedId} (active permission ids are assigned by position — the chain stores actives[${index}] as id ${expectedId}). Got ${id}.`,
+      { permissionId: id },
     )
   if (operations === undefined || operations === null)
-    throw new BaseError(
+    throw new MissingFieldError(
       `Invalid ${slot} permission: missing \`operations\` (the 32-byte bitmap of allowed contract types).`,
+      { field: `${slot}.operations` },
     )
   // java-tron rejects any other size; whole-byte hex only, since the codec
   // refuses odd-nibble strings anyway.
@@ -195,8 +226,15 @@ function toActivePermission(
       : typeof operations === 'string' &&
         /^(?:0x)?[0-9a-fA-F]{64}$/.test(operations)
   if (!is32Bytes)
-    throw new BaseError(
+    throw new InvalidParameterError(
       `Invalid ${slot} permission: \`operations\` must be a 32-byte bitmap (64 hex chars or a 32-byte Uint8Array).`,
+      {
+        param: `${slot}.operations`,
+        reason:
+          operations instanceof Uint8Array || typeof operations === 'string'
+            ? 'format'
+            : 'type',
+      },
     )
   return {
     ...permission,
@@ -210,7 +248,7 @@ function toActivePermission(
 function assemble(
   client: Client,
   parameters: AccountPermissionUpdateParameters,
-): { account: TronAccount; contract: RawContract } {
+): { account: TronAccount; contract: RawContractInput } {
   const { owner, witness, actives } = parameters
 
   // Resolve the owner/signing account (per-call, else hoisted on the Client).
@@ -225,16 +263,23 @@ function assemble(
   // empty arrays) with an error that names the parameter, before the codec's
   // opaque required-field guard or the node does.
   if (!owner)
-    throw new BaseError(
+    throw new MissingFieldError(
       'Missing owner permission: an account permission update replaces the whole permission set, so `owner` is required.',
+      { field: 'owner' },
     )
-  if (!actives?.length)
-    throw new BaseError(
-      'Missing active permissions: an account permission update replaces the whole permission set, so `actives` must carry at least one permission.',
-    )
+  if (!actives?.length) {
+    const message =
+      'Missing active permissions: an account permission update replaces the whole permission set, so `actives` must carry at least one permission.'
+    if (actives === undefined || actives === null)
+      throw new MissingFieldError(message, { field: 'actives' })
+    throw new InvalidParameterError(message, {
+      param: 'actives',
+      reason: Array.isArray(actives) ? 'range' : 'type',
+    })
+  }
 
   // Each permission's `type` is forced from the slot it was passed in.
-  const value: AccountPermissionUpdateContract = {
+  const value: AccountPermissionUpdateContractInput = {
     owner_address: addressToHex(account.address),
     owner: toPermission(owner, 'owner', PermissionType.OWNER),
     ...(witness
@@ -245,7 +290,7 @@ function assemble(
     ),
   }
 
-  const contract: RawContract = {
+  const contract: RawContractInput = {
     type: ContractType.AccountPermissionUpdateContract,
     parameter: {
       type_url: `${contractTypeUrlPrefix}AccountPermissionUpdateContract`,
@@ -290,7 +335,7 @@ export async function buildAccountPermissionUpdate(
  * required. Each permission's `type` is set from the slot it is passed in
  * (`owner` → OWNER, `witness` → WITNESS, `actives` → ACTIVE), so callers only
  * supply `threshold`, `keys` (`{ address, weight }`), an optional
- * `permission_name`, and — for active permissions — the 32-byte `operations`
+ * `permissionName`, and — for active permissions — the 32-byte `operations`
  * bitmap of allowed contract types.
  *
  * @param client The Client to use.

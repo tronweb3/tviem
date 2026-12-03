@@ -9,9 +9,9 @@ import { rpc } from '../../fixtures/rpc/loader.js'
 import { loadTxFixtureFile } from '../../fixtures/tx/loader.js'
 import { createMockTransport } from '../../mock/createMockTransport.js'
 
-// pk = 1 (permitted trivial key) → address TMVQGm1qAQYVdetCeGRRkTWYYrLXuHK2HC,
-// which is exactly the fixture `owner_address`.
-const pk1 = `0x${'0'.repeat(63)}1` as const
+// The address of pk = 1, which is exactly the fixture `owner_address`. Passed
+// as a bare address (a JsonRpcAccount): building needs no key.
+const account = 'TMVQGm1qAQYVdetCeGRRkTWYYrLXuHK2HC'
 
 // Same canonical permission-update gold vector as accountPermissionUpdate — the
 // build half must produce the identical bytes / id (it is exactly what the full
@@ -21,7 +21,7 @@ const [fixture] = loadTxFixtureFile('account-permission-update-contract.json')
 // The same params the full accountPermissionUpdate test pins against the vector.
 const params = {
   owner: {
-    permission_name: 'owner',
+    permissionName: 'owner',
     threshold: 2n,
     keys: [
       { address: 'TMVQGm1qAQYVdetCeGRRkTWYYrLXuHK2HC' as const, weight: 1n },
@@ -31,7 +31,7 @@ const params = {
   actives: [
     {
       id: 2,
-      permission_name: 'active0',
+      permissionName: 'active0',
       threshold: 1n,
       operations:
         '0x7fff1fc0033e0300000000000000000000000000000000000000000000000000' as const,
@@ -53,7 +53,7 @@ function buildMock() {
 
 test('builds the canonical permission update in TronWeb JSON shape, unsigned', async () => {
   const { transport, calls } = buildMock()
-  const client = createWalletClient({ account: pk1, transport })
+  const client = createWalletClient({ account, transport })
 
   const tx = await buildAccountPermissionUpdate(client, params)
 
@@ -71,7 +71,7 @@ test('builds the canonical permission update in TronWeb JSON shape, unsigned', a
 
 test('a custom blockHeader is used verbatim and skips the getnowblock fetch', async () => {
   const { transport, calls } = buildMock()
-  const client = createWalletClient({ account: pk1, transport })
+  const client = createWalletClient({ account, transport })
 
   const tx = await buildAccountPermissionUpdate(client, {
     ...params,
@@ -90,27 +90,23 @@ test('a custom blockHeader is used verbatim and skips the getnowblock fetch', as
 
 test('raw_data.contract[0].type is the java-tron node string', async () => {
   const { transport } = buildMock()
-  const client = createWalletClient({ account: pk1, transport })
+  const client = createWalletClient({ account, transport })
 
   const tx = await buildAccountPermissionUpdate(client, params)
-  const contract = (tx.raw_data.contract as Record<string, unknown>[])[0] as {
-    type: string
-  }
+  const contract = tx.raw_data.contract[0]!
 
   expect(contract.type).toBe('AccountPermissionUpdateContract')
 })
 
 test('permissionId is baked in as Permission_id and changes the id', async () => {
   const { transport } = buildMock()
-  const client = createWalletClient({ account: pk1, transport })
+  const client = createWalletClient({ account, transport })
 
   const tx = await buildAccountPermissionUpdate(client, {
     ...params,
     permissionId: 2,
   })
-  const contract = (tx.raw_data.contract as Record<string, unknown>[])[0] as {
-    Permission_id?: number
-  }
+  const contract = tx.raw_data.contract[0]!
 
   // TRON renders the field with a capital `P`.
   expect(contract.Permission_id).toBe(2)
@@ -121,7 +117,7 @@ test('permissionId is baked in as Permission_id and changes the id', async () =>
 
 test('refuses an operations bitmap that is not whole-byte hex', async () => {
   const { transport } = buildMock()
-  const client = createWalletClient({ account: pk1, transport })
+  const client = createWalletClient({ account, transport })
   const active = params.actives[0]!
 
   // The gold bitmap with its last nibble lost. Left-padding it — which is what
@@ -167,7 +163,7 @@ test('caller bytes are snapshotted at call time, not read after the block fetch'
       },
     },
   })
-  const client = createWalletClient({ account: pk1, transport })
+  const client = createWalletClient({ account, transport })
 
   const tx = await buildAccountPermissionUpdate(client, {
     owner: {

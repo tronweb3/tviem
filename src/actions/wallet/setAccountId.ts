@@ -1,10 +1,13 @@
-import type { AccountKey, TronAccount } from '../../accounts/types.js'
+import type { TronAccount } from '../../accounts/types.js'
 import type { Client } from '../../clients/createClient.js'
 import {
   maxAccountIdLength,
   minAccountIdLength,
 } from '../../constants/transaction.js'
-import { BaseError, type BaseErrorType } from '../../errors/base.js'
+import {
+  InvalidParameterError,
+  type InvalidParameterErrorType,
+} from '../../errors/parameter.js'
 import {
   AccountNotFoundError,
   type AccountNotFoundErrorType,
@@ -14,6 +17,7 @@ import {
   type ParseAccountErrorType,
   parseAccount,
 } from '../../types/account.js'
+import type { Address } from '../../types/address.js'
 import {
   type AddressToHexErrorType,
   addressToHex,
@@ -27,8 +31,8 @@ import {
   ContractType,
   contractTypeUrlPrefix,
 } from '../../utils/transaction/registry.js'
-import type { RawContract } from '../../utils/transaction/serializeRawData.js'
-import type { SetAccountIdContract } from '../../utils/transaction/types.js'
+import type { RawContractInput } from '../../utils/transaction/serializeRawData.js'
+import type { SetAccountIdContractInput } from '../../utils/transaction/types.js'
 import {
   type BuildAndBroadcastErrorType,
   type BuildAndBroadcastReturnType,
@@ -43,8 +47,12 @@ import {
 } from './utils/buildTransaction.js'
 
 export type SetAccountIdParameters = {
-  /** The signing account (falls back to `client.account`). */
-  account?: TronAccount | AccountKey | undefined
+  /**
+   * The owner account (falls back to `client.account`). Signing needs
+   * a local account; the `build*` form only reads its address, so an
+   * address string works there.
+   */
+  account?: TronAccount | Address | undefined
   /**
    * Account id to set (`account_id`). Dual-form ("flex"): plain text/id
    * (e.g. `'omniaaa'`) is UTF-8 encoded; a `0x`-prefixed value is hex.
@@ -63,7 +71,7 @@ export type SetAccountIdParameters = {
    */
   expirationMs?: bigint | number | undefined
   /**
-   * Optional memo written to `raw_data.data` (hex or raw bytes). Enters the
+   * Optional memo written to `raw_data.data` (`0x` hex or bytes). Enters the
    * signed bytes; the chain charges a memo fee (`getMemoFee`, 1 TRX on
    * mainnet and Nile) on top of the transaction's normal costs.
    */
@@ -73,7 +81,7 @@ export type SetAccountIdReturnType = BuildAndBroadcastReturnType
 
 export type SetAccountIdErrorType =
   | AccountNotFoundErrorType
-  | BaseErrorType
+  | InvalidParameterErrorType
   | BuildAndBroadcastErrorType
   | FlexErrorType
   | ParseAccountErrorType
@@ -88,7 +96,7 @@ export type BuildSetAccountIdReturnType = BuildTransactionReturnType
 
 export type BuildSetAccountIdErrorType =
   | AccountNotFoundErrorType
-  | BaseErrorType
+  | InvalidParameterErrorType
   | BuildTransactionErrorType
   | FlexErrorType
   | ParseAccountErrorType
@@ -99,7 +107,7 @@ export type BuildSetAccountIdErrorType =
 function assemble(
   client: Client,
   parameters: SetAccountIdParameters,
-): { account: TronAccount; contract: RawContract } {
+): { account: TronAccount; contract: RawContractInput } {
   const { accountId } = parameters
 
   // Resolve the owner/signing account (per-call, else hoisted on the Client).
@@ -115,16 +123,17 @@ function assemble(
   const account_id = flexToHex(accountId)
   const byteLength = account_id.length / 2
   if (byteLength < minAccountIdLength || byteLength > maxAccountIdLength)
-    throw new BaseError(
+    throw new InvalidParameterError(
       `Invalid account id: ${byteLength} bytes. Expected ${minAccountIdLength} to ${maxAccountIdLength} bytes — java-tron rejects anything outside that range.`,
+      { param: 'accountId', reason: 'range' },
     )
 
-  const value: SetAccountIdContract = {
+  const value: SetAccountIdContractInput = {
     account_id,
     owner_address: addressToHex(account.address),
   }
 
-  const contract: RawContract = {
+  const contract: RawContractInput = {
     type: ContractType.SetAccountIdContract,
     parameter: {
       type_url: `${contractTypeUrlPrefix}SetAccountIdContract`,

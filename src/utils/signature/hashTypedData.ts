@@ -11,7 +11,6 @@ import {
   BytesSizeMismatchError,
   type BytesSizeMismatchErrorType,
 } from '../../errors/abi.js'
-import { BaseError, type BaseErrorType } from '../../errors/base.js'
 import {
   InvalidDomainError,
   type InvalidDomainErrorType,
@@ -19,6 +18,8 @@ import {
   type InvalidPrimaryTypeErrorType,
   InvalidStructTypeError,
   type InvalidStructTypeErrorType,
+  TypedDataError,
+  type TypedDataErrorType,
 } from '../../errors/typedData.js'
 import type { ErrorType } from '../../errors/utils.js'
 import type { AddressInput } from '../../types/address.js'
@@ -35,7 +36,7 @@ import {
   numberToHex,
 } from '../encoding/toHex.js'
 import { keccak256 } from '../hash/keccak256.js'
-import { bytesRegex, integerRegex } from '../regex.js'
+import { arrayRegex, bytesRegex, integerRegex } from '../regex.js'
 import {
   type CloneTransactionErrorType,
   cloneTransaction,
@@ -65,6 +66,7 @@ export type HashTypedDataParameters = {
    * The struct type definitions. `EIP712Domain` may be declared to override
    * the canonical domain struct (custom fields, order, or types); when
    * omitted it is derived from the domain value's present canonical fields.
+   * Field names must be unique within each struct.
    */
   types: TypedData | TypedDataTypes
   /** The struct being signed (or `'EIP712Domain'` for a domain-only signature). */
@@ -74,13 +76,13 @@ export type HashTypedDataParameters = {
 }
 
 export type HashTypedDataErrorType =
-  | BaseErrorType
   | BytesSizeMismatchErrorType
   | CloneTransactionErrorType
   | InvalidDomainErrorType
   | InvalidPrimaryTypeErrorType
   | InvalidStructTypeErrorType
   | NumberToHexErrorType
+  | TypedDataErrorType
   | ErrorType
 
 /** Canonical domain field order and their EIP-712 types. */
@@ -91,6 +93,8 @@ const DOMAIN_FIELDS: readonly { name: string; type: string }[] = [
   { name: 'verifyingContract', type: 'address' },
   { name: 'salt', type: 'bytes32' },
 ]
+
+const structNameRegex = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/
 
 /**
  * The effective `EIP712Domain` struct: the caller's `types.EIP712Domain`
@@ -118,7 +122,7 @@ function findDependencies(
   if (found.has(primaryType) || !types[primaryType]) return found
   found.add(primaryType)
   for (const field of types[primaryType]) {
-    const base = field.type.replace(/\[.*\]$/, '')
+    const base = field.type.split('[', 1)[0]!
     if (types[base]) findDependencies(base, types, found)
   }
   return found
@@ -147,12 +151,16 @@ function hashType(primaryType: string, types: TypedDataTypes): Hex {
 /** Encodes one field value to its 32-byte EIP-712 word. */
 function encodeField(types: TypedDataTypes, type: string, value: unknown): Hex {
   // Nested struct → hashStruct.
-  if (types[type])
+  if (types[type]) {
+    // The public hashDomain helper also reaches this encoder directly.
+    assertValidStructType(type)
     return keccak256(encodeData(type, types, value as Record<string, unknown>))
+  }
 
   // Array → keccak256 of the concatenated element words.
-  if (type.endsWith(']')) {
-    const base = type.replace(/\[\d*\]$/, '')
+  const array = type.match(arrayRegex)
+  if (array) {
+    const base = array[1]!
     const items = (value as unknown[]).map((item) =>
       encodeField(types, base, item),
     )
@@ -191,7 +199,7 @@ function encodeField(types: TypedDataTypes, type: string, value: unknown): Hex {
       size: 32,
     })
 
-  throw new BaseError(`Unsupported TIP-712 field type: "${type}".`)
+  throw new TypedDataError(`Unsupported TIP-712 field type: "${type}".`)
 }
 
 /** `typeHash ++ encoded(field)…` for a struct value. */
@@ -216,12 +224,12 @@ function hashStruct(
 }
 
 /**
- * A struct name that also reads as a primitive type would win the struct
- * branch of `encodeField`, silently hijacking every field of that type —
- * the TRON-specific `trcToken` included.
+ * Struct names are identifiers. Square brackets are reserved for array
+ * dimensions, and primitive names (including `trcToken`) are reserved types.
  */
-function assertStructNotShadowing(type: string): void {
+function assertValidStructType(type: string): void {
   if (
+    !structNameRegex.test(type) ||
     type === 'address' ||
     type === 'bool' ||
     type === 'string' ||
@@ -232,6 +240,28 @@ function assertStructNotShadowing(type: string): void {
     throw new InvalidStructTypeError({ type })
 }
 
+function assertValidFieldNames(
+  type: string,
+  fields: readonly TypedDataParameter[],
+): void {
+  const names = new Set<string>()
+  for (const [index, field] of fields.entries()) {
+    // JS coerces other values into property keys when accessing the message.
+    const name = field?.name
+    if (typeof name !== 'string')
+      throw new TypedDataError(
+        `Invalid field name in struct "${type}": expected a string.`,
+        { path: `types.${type}[${index}].name` },
+      )
+    if (names.has(name))
+      throw new TypedDataError(
+        `Duplicate field name "${name}" in struct "${type}".`,
+        { path: `${type}.${name}` },
+      )
+    names.add(name)
+  }
+}
+
 /** Human name of a value's kind, for validation error messages. */
 function kindOf(value: unknown): string {
   if (value === null) return 'null'
@@ -239,11 +269,15 @@ function kindOf(value: unknown): string {
   return typeof value
 }
 
-/** Validates every field of a struct value against its declared types. */
+/**
+ * Validates every field of a struct value against its declared types. `path`
+ * is the location of the struct value in the typed data.
+ */
 function validateStruct(
   types: TypedDataTypes,
   type: string,
   data: Record<string, unknown>,
+  path: string,
 ): void {
   for (const field of types[type] ?? []) {
     // EIP-712 has no optional fields: every declared field must be present. A
@@ -251,53 +285,57 @@ function validateStruct(
     // undefined to the empty string) — a plausible digest for a value the
     // caller never wrote.
     if (data?.[field.name] === undefined)
-      throw new BaseError(
+      throw new TypedDataError(
         `Missing ${type}.${field.name} value (declared as "${field.type}").`,
+        { path: `${path}.${field.name}` },
       )
-    validateField(types, field.type, data[field.name])
+    validateField(types, field.type, data[field.name], `${path}.${field.name}`)
   }
 }
 
 /** Validates one value against its declared field type (recursing into
- * structs and arrays). Mirrors `encodeField`'s dispatch order. */
+ * structs and arrays). Mirrors `encodeField`'s dispatch order. `path` is the
+ * location of the value in the typed data. */
 function validateField(
   types: TypedDataTypes,
   type: string,
   value: unknown,
+  path: string,
 ): void {
   if (types[type]) {
-    assertStructNotShadowing(type)
     // A non-object struct value would slip through the per-field checks (its
     // fields all read as `undefined`) and only surface as a raw TypeError —
     // or a wrong digest — deep inside encoding.
     if (typeof value !== 'object' || value === null || Array.isArray(value))
-      throw new BaseError(
+      throw new TypedDataError(
         `Invalid ${type} value: expected an object, got ${kindOf(value)}.`,
+        { path },
       )
-    validateStruct(types, type, value as Record<string, unknown>)
+    validateStruct(types, type, value as Record<string, unknown>, path)
     return
   }
 
-  if (type.endsWith(']')) {
-    const base = type.replace(/\[\d*\]$/, '')
-    // A fixed-size `T[N]` must have exactly `N` elements: `encodeField` hashes
-    // the concatenated element words, so a short/long array silently produces a
-    // digest for a different value than the declared type. (`$` anchors the
-    // outer dimension, so multi-dimensional arrays check each level in turn.)
-    const fixed = type.match(/\[(\d+)\]$/)
-    if (fixed && (!Array.isArray(value) || value.length !== Number(fixed[1])))
-      throw new BaseError(
-        `Invalid ${type} value: expected an array of length ${fixed[1]}, got ${
+  const array = type.match(arrayRegex)
+  if (array) {
+    const [, base, length] = array
+    // Check the outer dimension here. Recursion checks each inner dimension.
+    if (length && (!Array.isArray(value) || value.length !== Number(length)))
+      throw new TypedDataError(
+        `Invalid ${type} value: expected an array of length ${length}, got ${
           Array.isArray(value) ? value.length : typeof value
         }.`,
+        { path },
       )
     // A dynamic `T[]` must still be an array — anything else would escape as a
     // raw `.map is not a function` TypeError in `encodeField`.
     if (!Array.isArray(value))
-      throw new BaseError(
+      throw new TypedDataError(
         `Invalid ${type} value: expected an array, got ${kindOf(value)}.`,
+        { path },
       )
-    for (const item of value) validateField(types, base, item)
+    let index = 0
+    for (const item of value)
+      validateField(types, base!, item, `${path}[${index++}]`)
     return
   }
 
@@ -306,10 +344,11 @@ function validateField(
   // is truthy and would encode as `true` (a revoked approval as an approval).
   if (type === 'bool') {
     if (typeof value !== 'boolean')
-      throw new BaseError(
+      throw new TypedDataError(
         `Invalid bool value: expected a boolean, got ${
           typeof value === 'string' ? `"${value}"` : String(value)
         }.`,
+        { path },
       )
     return
   }
@@ -321,8 +360,9 @@ function validateField(
   // wrote, and one ethers/viem (which throw here) can never reproduce.
   if (type === 'string') {
     if (typeof value !== 'string')
-      throw new BaseError(
+      throw new TypedDataError(
         `Invalid string value: expected a string, got ${kindOf(value)}.`,
+        { path },
       )
     return
   }
@@ -341,16 +381,18 @@ function validateField(
       typeof value !== 'bigint' &&
       typeof value !== 'string'
     )
-      throw new BaseError(
+      throw new TypedDataError(
         `Invalid ${type} value: expected a bigint, number or decimal string, got ${kindOf(value)}. Convert BigNumber-style objects explicitly (e.g. \`BigInt(value.toString())\`).`,
+        { path },
       )
     // A `number` past 2^53 has already been rounded by IEEE-754 before it got
     // here, so `BigInt()` would faithfully encode a value the caller never
     // wrote; a fraction/NaN would otherwise escape as a raw RangeError. Pass a
     // bigint (or decimal string) for values past 2^53.
     if (typeof value === 'number' && !Number.isSafeInteger(value))
-      throw new BaseError(
+      throw new TypedDataError(
         `Invalid ${type} value: ${value} is not a safe integer. Pass a bigint (or decimal string) for values past 2^53.`,
+        { path },
       )
     // A string must be a plain decimal integer — the same rule the
     // transaction path's `int64InputToBigInt` applies. `BigInt()` coerces far
@@ -362,8 +404,9 @@ function validateField(
     // the signer believes they set. Anything else non-numeric would escape
     // `encodeField` as a raw SyntaxError.
     if (typeof value === 'string' && !/^-?\d+$/.test(value))
-      throw new BaseError(
+      throw new TypedDataError(
         `Invalid ${type} value: "${value}" is not a decimal integer string.`,
+        { path },
       )
     if (!integerMatch) return // trcToken: no declared width to enforce
     const [, base, bits] = integerMatch
@@ -385,8 +428,9 @@ function validateField(
     // every index reads as 0) and hashed as 32 zero bytes — `[1234]` and
     // `[true]` both signing the digest of `[0x00…00]`.
     if (typeof value !== 'string' && !(value instanceof Uint8Array))
-      throw new BaseError(
+      throw new TypedDataError(
         `Invalid ${type} value: expected a 0x-prefixed hex string or a Uint8Array, got ${kindOf(value)}.`,
+        { path },
       )
     // A hex `bytes`/`bytesN` value must be 0x-prefixed whole bytes: an odd
     // nibble count gets a nibble invented by padding (and slips past the
@@ -394,8 +438,9 @@ function validateField(
     // its leading byte to `slice(2)` in hex decoding — either way the
     // digest is over bytes the caller never wrote.
     if (typeof value === 'string' && (!isHex(value) || value.length % 2 !== 0))
-      throw new BaseError(
+      throw new TypedDataError(
         `Invalid ${type} value: expected a 0x-prefixed even-length hex string, got "${value}".`,
+        { path },
       )
     // `bytesN`: must be exactly `N` bytes (`encodeField` would silently
     // right-pad a short value into a different digest).
@@ -410,10 +455,10 @@ function validateField(
 
 /**
  * Validates typed-data parameters before any hashing: `primaryType` must be
- * a defined struct (or `EIP712Domain`), no declared struct — referenced or
- * not — may shadow a primitive type, the domain must be an object whose
- * fields all belong to the effective `EIP712Domain` struct and match its
- * types, `bool`/`string` values must be a real boolean/string, integer
+ * a defined struct (or `EIP712Domain`), every declared struct name must be
+ * a valid identifier distinct from primitive types, and the domain must be
+ * an object whose fields match the effective `EIP712Domain` struct.
+ * `bool`/`string` values must be a real boolean/string, integer
  * values must fit their declared width, and `bytes`/`bytesN` values must be
  * whole-byte hex or a `Uint8Array` — a `bytesN` exactly `N` bytes — so
  * malformed input fails loudly instead of producing a silently wrong digest.
@@ -425,11 +470,12 @@ function validateTypedData(parameters: HashTypedDataParameters): void {
   if (primaryType !== 'EIP712Domain' && !types_[primaryType])
     throw new InvalidPrimaryTypeError({ primaryType, types: types_ })
 
-  // Every declared struct name, not only those the walk from `primaryType`
-  // reaches: the derived domain has `string` / `uint256` / `address` /
-  // `bytes32` fields of its own, so a shadowing struct the message tree never
-  // touches would go unseen here and still be in scope when hashing.
-  for (const type of Object.keys(types_)) assertStructNotShadowing(type)
+  // Check the schema before walking values: duplicate fields would cause the
+  // validator and encoder to revisit the same value at each nesting level.
+  for (const [type, fields] of Object.entries(types_)) {
+    assertValidStructType(type)
+    assertValidFieldNames(type, fields)
+  }
 
   if (domain !== undefined) {
     if (typeof domain !== 'object' || domain === null || Array.isArray(domain))
@@ -445,8 +491,9 @@ function validateTypedData(parameters: HashTypedDataParameters): void {
         (domain as Record<string, unknown>)[key] != null &&
         !declared.has(key)
       )
-        throw new BaseError(
+        throw new TypedDataError(
           `Unknown domain field "${key}": it has no slot in the EIP712Domain struct, so it would be silently dropped from the hash. Declare it in \`types.EIP712Domain\` or remove it.`,
+          { path: `EIP712Domain.${key}` },
         )
   }
 
@@ -457,20 +504,20 @@ function validateTypedData(parameters: HashTypedDataParameters): void {
       types_,
       'EIP712Domain',
       (domain ?? {}) as Record<string, unknown>,
+      'EIP712Domain',
     )
   } else if (domain !== undefined) {
     // The derived domain is encoded against the fixed `DOMAIN_FIELDS` types
     // (never against `types`), so its fields are validated as bare primitives.
     for (const field of DOMAIN_FIELDS) {
       const value = (domain as Record<string, unknown>)[field.name]
-      if (value != null) validateField({}, field.type, value)
+      if (value != null)
+        validateField({}, field.type, value, `EIP712Domain.${field.name}`)
     }
   }
 
-  if (primaryType !== 'EIP712Domain') {
-    assertStructNotShadowing(primaryType)
-    validateStruct(types_, primaryType, message ?? {})
-  }
+  if (primaryType !== 'EIP712Domain')
+    validateStruct(types_, primaryType, message ?? {}, primaryType)
 }
 
 /**
@@ -481,6 +528,20 @@ function validateTypedData(parameters: HashTypedDataParameters): void {
 export function hashDomain(
   domain: TypedDataDomain & Record<string, unknown>,
   types?: TypedDataTypes | undefined,
+): Hex {
+  // Check and encode the same definitions when called directly.
+  const schema = types?.EIP712Domain
+    ? cloneTransaction(types, 'types')
+    : undefined
+  if (schema?.EIP712Domain)
+    for (const type of findDependencies('EIP712Domain', schema))
+      assertValidFieldNames(type, schema[type]!)
+  return hashDomainStruct(domain, schema)
+}
+
+function hashDomainStruct(
+  domain: TypedDataDomain & Record<string, unknown>,
+  types: TypedDataTypes | undefined,
 ): Hex {
   // A declared domain struct is hashed against the caller's `types`, so its
   // fields may reference a struct. A derived one is the canonical struct of
@@ -511,9 +572,9 @@ export function hashDomain(
  * without a slot in the struct throws rather than silently dropping out of
  * the hash.
  *
- * Parameters are validated before hashing (unknown `primaryType`, primitive-
- * shadowing struct names, malformed domain, out-of-width integers, wrong-size
- * `bytesN` values), so bad input throws instead of yielding a wrong digest.
+ * Parameters are validated before hashing (unknown `primaryType`, invalid
+ * struct names, duplicate field names, malformed domain, out-of-width
+ * integers, wrong-size `bytesN` values).
  *
  * @param parameters `domain`, `types`, `primaryType`, `message`.
  * @returns The `0x`-prefixed 32-byte digest.
@@ -525,11 +586,11 @@ export function hashTypedData(parameters_: HashTypedDataParameters): Hex {
   // the validator one value and hash another — the digest is what gets
   // signed, so the divergence would be signed. The snapshot reads each
   // property once; both traversals then run on plain data.
-  const parameters = cloneTransaction(parameters_)
+  const parameters = cloneTransaction(parameters_, 'typedData')
   validateTypedData(parameters)
   const { domain = {}, types, primaryType, message = {} } = parameters
   const parts: Hex[] = ['0x1901']
-  parts.push(hashDomain(domain, types as TypedDataTypes))
+  parts.push(hashDomainStruct(domain, types as TypedDataTypes))
   if (primaryType !== 'EIP712Domain')
     parts.push(hashStruct(primaryType, types as TypedDataTypes, message))
   return keccak256(concat(parts))

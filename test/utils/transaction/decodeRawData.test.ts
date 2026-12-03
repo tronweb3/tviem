@@ -1,5 +1,8 @@
 import { expect, test } from 'vitest'
-import { UnknownContractTypeError } from '../../../src/errors/transaction.js'
+import {
+  TransactionIntegrityError,
+  UnknownContractTypeError,
+} from '../../../src/errors/transaction.js'
 import { concatBytes } from '../../../src/utils/data/concat.js'
 import { bareHex } from '../../../src/utils/encoding/bareHex.js'
 import {
@@ -138,6 +141,47 @@ const v1 = '417e5f4552091a69125d5dfcb7b8c2659029395bdf'
 const to = '41928c9af0651632157ef27a2cf17ca72c575a4d21'
 const transferTypeUrl = 'type.googleapis.com/protocol.TransferContract'
 const transferBody = `0x0a15${v1}1215${to}18c0843d`
+
+test('merges duplicate owner messages in an account permission update', () => {
+  const typeUrl = 'type.googleapis.com/protocol.AccountPermissionUpdateContract'
+  const ownerAddress = hexToBytes(`0x${v1}`)
+  const firstKey = concatBytes([fBytes(1, ownerAddress), fInt(2, 1)])
+  const secondKey = concatBytes([fBytes(1, hexToBytes(`0x${to}`)), fInt(2, 2)])
+  const firstOwner = concatBytes([
+    fBytes(3, stringToBytes('owner')),
+    fInt(4, 3),
+    fMessage(7, firstKey),
+  ])
+  const secondOwner = concatBytes([
+    fBytes(3, stringToBytes('updated owner')),
+    fMessage(7, secondKey),
+  ])
+  const body = concatBytes([
+    fBytes(1, ownerAddress),
+    fMessage(2, firstOwner),
+    fMessage(2, secondOwner),
+  ])
+  const any = concatBytes([fBytes(1, stringToBytes(typeUrl)), fBytes(2, body)])
+  const raw = fMessage(11, concatBytes([fInt(1, 46), fMessage(2, any)]))
+
+  expect(decodeRawData(raw).contract[0]).toStrictEqual({
+    type: 'AccountPermissionUpdateContract',
+    parameter: {
+      type_url: typeUrl,
+      value: {
+        owner_address: v1,
+        owner: {
+          permission_name: 'updated owner',
+          threshold: 3,
+          keys: [
+            { address: v1, weight: 1 },
+            { address: to, weight: 2 },
+          ],
+        },
+      },
+    },
+  })
+})
 
 test('tolerates contract-level provider/ContractName fields without throwing', () => {
   const any = concatBytes([
@@ -282,4 +326,23 @@ test('a type integer outside the enum still throws', () => {
   expect(() =>
     decodeRawData(codeclessRawHex(99, 'type.googleapis.com/protocol.Foo')),
   ).toThrow(UnknownContractTypeError)
+})
+
+test.each([
+  // Type 31 (TriggerSmartContract) wrapping a TransferContract Any.
+  ['a registered type', 31],
+  // Type 52 (MarketSellAssetContract) has no codec.
+  ['a codec-less type', 52],
+])('%s with a mismatched type URL throws a TransactionIntegrityError', (_, type) => {
+  const decode = () =>
+    decodeRawData(
+      codeclessRawHex(type, 'type.googleapis.com/protocol.TransferContract'),
+    )
+  expect(decode).toThrow(TransactionIntegrityError)
+  expect(decode).toThrow(
+    expect.objectContaining({
+      name: 'TransactionIntegrityError',
+      field: 'contract.parameter.type_url',
+    }),
+  )
 })

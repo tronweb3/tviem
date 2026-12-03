@@ -1,8 +1,8 @@
 import type { HDKey } from '@scure/bip32'
 import type { Address } from '../types/address.js'
 import type { Hex, SignableMessage } from '../types/misc.js'
+import type { MaybePromise } from '../types/utils.js'
 import type { HashTypedDataParameters } from '../utils/signature/hashTypedData.js'
-import type { Signature } from '../utils/signature/sign.js'
 import type { RawData } from '../utils/transaction/serializeRawData.js'
 
 export type { SignableMessage } from '../types/misc.js'
@@ -64,21 +64,23 @@ export type AccountMultiSignOptions = {
  * An account's `multiSign`: adds this signer's signature to a multi-signature
  * transaction under a permission id — binding the id into the bytes when it
  * is fresh — and returns the co-signed transaction. Unlike `signTransaction`,
- * the signer need not be the transaction's `owner_address`.
+ * the signer need not be the transaction's `owner_address`. May resolve
+ * asynchronously (see {@link TronCustomSource}).
  */
 export type AccountMultiSignFn = (
   transaction: SignableTransaction,
   options?: AccountMultiSignOptions,
-) => SignableTransaction
+) => MaybePromise<SignableTransaction>
 
 /**
- * The signing surface shared by every account. Local (private-key) accounts
- * are implemented today; remote/delegated signers land in v0.1c. All methods
- * are synchronous for locally held keys.
+ * The signing surface shared by every account. Each method may return its
+ * result directly or as a `Promise` — wallets, hardware signers and KMS
+ * backends resolve asynchronously — so callers always `await` it. Key-backed
+ * accounts happen to resolve synchronously today, but are typed the same way
+ * so that may change without breaking callers.
  *
- * Deliberately, there is NO raw-digest `sign({ hash })`: signing an opaque
- * 32-byte hash is blind signing — the signer cannot know what it authorizes.
- * Every signature an account produces carries context: a transaction
+ * There is no raw-digest `sign({ hash })`. Every signature an account
+ * produces is over content the signer can inspect: a transaction
  * (integrity-checked against its bytes, owner-guarded), a TIP-191-prefixed
  * message, or a TIP-712 typed-data domain.
  */
@@ -88,11 +90,15 @@ export type TronCustomSource = {
   /** The uncompressed secp256k1 public key (`0x04…`, 65 bytes). */
   publicKey: Hex
   /** Signs a message per TIP-191. */
-  signMessage: (parameters: AccountSignMessageParameters) => Signature
+  signMessage: (parameters: AccountSignMessageParameters) => MaybePromise<Hex>
   /** Signs TIP-712 typed structured data. */
-  signTypedData: (parameters: AccountSignTypedDataParameters) => Signature
+  signTypedData: (
+    parameters: AccountSignTypedDataParameters,
+  ) => MaybePromise<Hex>
   /** Signs a transaction, appending to its `signature` list. */
-  signTransaction: (transaction: SignableTransaction) => SignableTransaction
+  signTransaction: (
+    transaction: SignableTransaction,
+  ) => MaybePromise<SignableTransaction>
   /**
    * Co-signs a multi-signature transaction under a permission id (see
    * {@link AccountMultiSignFn}). Optional for custom sources — a source that
@@ -135,8 +141,8 @@ export type TronHDAccount = TronCustomSource & {
 /**
  * An account backed by a caller-supplied signing source (its own `sign`
  * functions) rather than a raw private key held by this SDK. Produced by
- * `toAccount` from a {@link TronCustomSource}; the reserved shape that v0.1c
- * delegated/remote signers plug into.
+ * `toAccount` from a {@link TronCustomSource} — the shape wallet adapters
+ * plug into.
  */
 export type TronCustomAccount = TronCustomSource & {
   /** Signing source. `'custom'` = caller-supplied signing functions. */
@@ -146,22 +152,27 @@ export type TronCustomAccount = TronCustomSource & {
 }
 
 /**
- * Any account this SDK can produce: a private-key-backed
- * {@link TronLocalAccount}, an HD-derived {@link TronHDAccount}, or a
- * caller-supplied {@link TronCustomAccount}.
+ * An address-only account: it names the owner but holds no signing
+ * material. It can build transactions and act as a read caller; Actions
+ * that must sign throw `AccountTypeNotSupportedError` for it, since TRON
+ * wallets expose no signing RPC to delegate to. Mirrors viem's
+ * `JsonRpcAccount`.
  */
-export type TronAccount = TronLocalAccount | TronHDAccount | TronCustomAccount
+export type JsonRpcAccount<address extends Address = Address> = {
+  /** The account's Base58Check address. */
+  address: address
+  /** Discriminant for the account union. */
+  type: 'json-rpc'
+}
 
 /**
- * A private key in either accepted string form — `0x`-prefixed or bare
- * 64-char hex. In this version every string `account` source is a private key
- * (Base58 watch-only sources are reserved for v0.1c), so this is the string
- * half of every `account` parameter: `TronAccount | AccountKey`. Length, hex
- * shape and secp256k1 range are enforced at runtime by `privateKeyToAccount`
- * — this type only widens the compile-time contract to what the runtime
- * already accepts.
- *
- * The `string & {}` member keeps the union from collapsing to plain `string`,
- * so `0x` completions survive in editors.
+ * Any account this SDK can produce: a private-key-backed
+ * {@link TronLocalAccount}, an HD-derived {@link TronHDAccount}, a
+ * caller-supplied {@link TronCustomAccount}, or an address-only
+ * {@link JsonRpcAccount}.
  */
-export type AccountKey = Hex | (string & {})
+export type TronAccount =
+  | TronLocalAccount
+  | TronHDAccount
+  | TronCustomAccount
+  | JsonRpcAccount

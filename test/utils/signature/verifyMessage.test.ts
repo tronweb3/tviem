@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'vitest'
+import { InvalidHexValueError } from '../../../src/errors/encoding.js'
+import { InvalidParameterError } from '../../../src/errors/parameter.js'
+import { InvalidSignatureError } from '../../../src/errors/signature.js'
 import { hashMessage } from '../../../src/utils/signature/hashMessage.js'
+import { parseSignature } from '../../../src/utils/signature/sign.js'
 import { signMessage } from '../../../src/utils/signature/signMessage.js'
 import {
   recoverMessageAddress,
@@ -42,9 +46,17 @@ describe('recoverMessageAddress', () => {
     ).toBe(address)
   })
 
-  test('accepts a Signature object', () => {
+  test('accepts the Hex returned by signMessage directly', () => {
     const signature = signMessage({ message, privateKey: pk1 })
+    expect(signature).toBe(`0x${messageSignature}`)
     expect(recoverMessageAddress({ message, signature })).toBe(address)
+    expect(verifyMessage({ message, signature, address })).toBe(true)
+  })
+
+  test('accepts parseSignature(signMessage(...)) as a Signature object', () => {
+    const signature = parseSignature(signMessage({ message, privateKey: pk1 }))
+    expect(recoverMessageAddress({ message, signature })).toBe(address)
+    expect(verifyMessage({ message, signature, address })).toBe(true)
   })
 
   test('round-trips freshly signed messages', () => {
@@ -98,10 +110,30 @@ describe('verifyMessage', () => {
     expect(verifyMessage({ message, signature: tampered, address })).toBe(false)
   })
 
-  test('returns false (never throws) on a malformed signature', () => {
+  test('returns false on a malformed signature', () => {
     expect(verifyMessage({ message, signature: '0xdeadbeef', address })).toBe(
       false,
     )
+  })
+
+  test('throws an input error on malformed raw bytes', () => {
+    expect(() =>
+      verifyMessage({
+        message: { raw: new Uint16Array([256]) as never },
+        signature: messageSignature,
+        address,
+      }),
+    ).toThrow(InvalidParameterError)
+  })
+
+  test('throws an input error on raw hex with an odd nibble count', () => {
+    expect(() =>
+      verifyMessage({
+        message: { raw: '0x123' },
+        signature: messageSignature,
+        address,
+      }),
+    ).toThrow(InvalidHexValueError)
   })
 })
 
@@ -158,5 +190,93 @@ describe('malformed wire signatures', () => {
         signature: `${messageSignature.slice(0, -2)}1d`,
       }),
     ).toThrow('Expected 0, 1, 27 or 28')
+  })
+})
+
+describe('signature component inputs', () => {
+  const parsed = parseSignature(`0x${messageSignature}`)
+
+  test('parseSignature output recovers the address', () => {
+    expect(recoverMessageAddress({ message, signature: parsed })).toBe(address)
+    expect(verifyMessage({ message, signature: parsed, address })).toBe(true)
+  })
+
+  test('yParity alone is enough (no v)', () => {
+    const { r, s, yParity } = parsed
+    expect(
+      recoverMessageAddress({ message, signature: { r, s, yParity } }),
+    ).toBe(address)
+  })
+
+  test('a bigint v is accepted (viem-style components)', () => {
+    const { r, s } = parsed
+    expect(
+      recoverMessageAddress({ message, signature: { r, s, v: 27n } }),
+    ).toBe(address)
+  })
+
+  test('v takes precedence over yParity, and a bad v fails', () => {
+    const { r, s } = parsed
+    expect(
+      verifyMessage({
+        message,
+        signature: { r, s, v: 27, yParity: 1 },
+        address,
+      }),
+    ).toBe(true)
+    expect(
+      verifyMessage({ message, signature: { r, s, v: 29 }, address }),
+    ).toBe(false)
+  })
+})
+
+describe('recoverPublicKey error classes', () => {
+  function errorOf(fn: () => unknown): unknown {
+    try {
+      fn()
+    } catch (error) {
+      return error
+    }
+    return undefined
+  }
+
+  const hash = hashMessage('hello')
+
+  test.each([
+    [
+      'a 64-byte array',
+      new Uint8Array(64),
+      'Invalid signature length: 64 bytes.',
+    ],
+    [
+      'a recovery byte outside the accepted set',
+      new Uint8Array(65).fill(5),
+      'Invalid recovery value: 5.',
+    ],
+    [
+      'malformed hex',
+      '0xzz',
+      'Invalid signature hex: expected 130 hex characters',
+    ],
+  ])('%s throws an InvalidSignatureError', (_, signature, message) => {
+    const error = errorOf(() => recoverPublicKey({ hash, signature }))
+    expect(error).toBeInstanceOf(InvalidSignatureError)
+    expect((error as InvalidSignatureError).name).toBe('InvalidSignatureError')
+    expect((error as InvalidSignatureError).shortMessage).toContain(message)
+  })
+
+  test('a component v outside the accepted set throws an InvalidSignatureError', () => {
+    const error = errorOf(() =>
+      recoverPublicKey({
+        hash,
+        signature: {
+          r: `0x${'11'.repeat(32)}`,
+          s: `0x${'22'.repeat(32)}`,
+          v: 29,
+        },
+      }),
+    )
+    expect(error).toBeInstanceOf(InvalidSignatureError)
+    expect((error as InvalidSignatureError).name).toBe('InvalidSignatureError')
   })
 })

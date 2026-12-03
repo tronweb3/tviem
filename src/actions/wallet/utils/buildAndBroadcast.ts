@@ -6,7 +6,15 @@ import type { SignTransactionErrorType } from '../../../accounts/utils/signTrans
 import type { Client } from '../../../clients/createClient.js'
 import type { ErrorType } from '../../../errors/utils.js'
 import { getAction } from '../../../utils/getAction.js'
-import type { RawContract } from '../../../utils/transaction/serializeRawData.js'
+import type { RawContractInput } from '../../../utils/transaction/serializeRawData.js'
+import {
+  type AssertSignedTransactionErrorType,
+  signWithCheck,
+} from '../../utils/assertSignedTransaction.js'
+import {
+  type AssertSigningAccountErrorType,
+  assertSigningAccount,
+} from '../../utils/assertSigningAccount.js'
 import {
   type BroadcastTransactionErrorType,
   broadcastTransaction,
@@ -20,7 +28,7 @@ import {
 
 export type BuildAndBroadcastParameters = {
   /** The single `Transaction.Contract` to wrap in the transaction. */
-  contract: RawContract
+  contract: RawContractInput
   /** The signing account (already resolved and parsed). */
   account: TronAccount
   /**
@@ -32,7 +40,7 @@ export type BuildAndBroadcastParameters = {
   /** Energy/bandwidth fee ceiling in SUN (`raw_data.fee_limit`). */
   feeLimit?: bigint | undefined
   /**
-   * Optional memo written to `raw_data.data` (hex or raw bytes). Enters the
+   * Optional memo written to `raw_data.data` (`0x` hex or bytes). Enters the
    * signed bytes; the chain charges a memo fee (`getMemoFee`, 1 TRX).
    *
    * If provided, the memo must not be empty; empty memos are rejected in
@@ -63,6 +71,8 @@ export type BuildAndBroadcastReturnType = {
 }
 
 export type BuildAndBroadcastErrorType =
+  | AssertSigningAccountErrorType
+  | AssertSignedTransactionErrorType
   | BroadcastTransactionErrorType
   | BuildTransactionErrorType
   | SignTransactionErrorType
@@ -91,6 +101,10 @@ export async function buildAndBroadcast(
   const { contract, account, feeLimit, memo, blockHeader, expirationMs } =
     parameters
 
+  // Checked before building, so no request is sent for an account that
+  // cannot sign.
+  assertSigningAccount(account)
+
   // Build the unsigned transaction (block header filled, txID computed locally).
   const unsigned = await buildTransaction(client, {
     contract,
@@ -100,8 +114,12 @@ export async function buildAndBroadcast(
     expirationMs,
   })
 
-  // Sign locally (recomputes txID, owner guard, txCheck, appends sig).
-  const signed = account.signTransaction(unsigned)
+  // Sign, then work only from a checked snapshot of what the signer returned:
+  // a wallet may rebuild the transaction (new txID), but never for another
+  // owner, and everything below — broadcast, returned txID — reads one copy.
+  const signed = await signWithCheck(unsigned, (transaction) =>
+    account.signTransaction(transaction),
+  )
 
   // Broadcast; the local txID is authoritative. The acknowledgement's `txid`
   // is that same local id (broadcastTransaction never reads the node's echo),
@@ -112,7 +130,7 @@ export async function buildAndBroadcast(
     client,
     broadcastTransaction,
     'broadcastTransaction',
-  )({ signedTransaction: signed })
+  )({ transaction: signed })
 
   return { txID: signed.txID, ...acknowledgement }
 }

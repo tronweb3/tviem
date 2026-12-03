@@ -1,11 +1,12 @@
 import { expect, test } from 'vitest'
-
 import { BaseError } from '../../../src/errors/base.js'
+import { InvalidParameterError } from '../../../src/errors/parameter.js'
+import { InvalidBlockHeaderError } from '../../../src/errors/transaction.js'
 import {
   deriveRefBlockParams,
   fillBlockHeader,
 } from '../../../src/utils/transaction/prepareTransaction.js'
-import type { RawData } from '../../../src/utils/transaction/serializeRawData.js'
+import type { RawDataInput } from '../../../src/utils/transaction/serializeRawData.js'
 
 // A block id whose hex chars 16..32 are the §2.3 ref_block_hash.
 const blockID = `${'00'.repeat(8)}0102030405060708${'00'.repeat(16)}`
@@ -89,7 +90,7 @@ test('deriveRefBlockParams: rejects a non-string blockID', () => {
 })
 
 test('fillBlockHeader: sets TaPoS, timestamp and expiration from the block', () => {
-  const rawData: RawData = { contract: [] }
+  const rawData: RawDataInput = { contract: [] }
   const filled = fillBlockHeader(rawData, {
     number: 0x1234,
     blockID,
@@ -165,5 +166,51 @@ test.each([
 ])('fillBlockHeader: rejects an incomplete block (%s)', (_, block) => {
   expect(() => fillBlockHeader({ contract: [] }, block)).toThrow(
     /incomplete block/,
+  )
+})
+
+test.each([
+  ['a non-numeric blockNumber', '1', blockID, 'blockNumber', 'type'],
+  ['a non-string blockID', 1n, null, 'blockID', 'type'],
+  ['a negative number', -1, blockID, 'blockNumber', 'range'],
+  ['a negative bigint', -1n, blockID, 'blockNumber', 'range'],
+  ['a malformed blockID', 1n, 'zz', 'blockID', 'format'],
+])('deriveRefBlockParams: %s throws an InvalidParameterError', (_, number, id, param, reason) => {
+  const derive = () => deriveRefBlockParams(number as never, id as never)
+  expect(derive).toThrow(InvalidParameterError)
+  expect(derive).toThrow(
+    expect.objectContaining({ name: 'InvalidParameterError', param, reason }),
+  )
+})
+
+test.each([
+  ['fractional', 1.5],
+  ['zero', 0],
+])('fillBlockHeader: a %s expirationMs throws an InvalidParameterError', (_, expirationMs) => {
+  const fill = () =>
+    fillBlockHeader(
+      { contract: [] },
+      { number: 1, blockID, timestamp: 1700000000000n },
+      { expirationMs },
+    )
+  expect(fill).toThrow(InvalidParameterError)
+  expect(fill).toThrow(
+    expect.objectContaining({
+      name: 'InvalidParameterError',
+      param: 'expirationMs',
+      reason: 'range',
+    }),
+  )
+})
+
+test('fillBlockHeader: an incomplete block throws an InvalidBlockHeaderError', () => {
+  const fill = () =>
+    fillBlockHeader(
+      { contract: [] },
+      { number: 0, blockID, timestamp: 1700000000000n },
+    )
+  expect(fill).toThrow(InvalidBlockHeaderError)
+  expect(fill).toThrow(
+    expect.objectContaining({ name: 'InvalidBlockHeaderError' }),
   )
 })

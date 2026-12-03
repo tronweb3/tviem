@@ -1,4 +1,4 @@
-import type { AccountKey, TronAccount } from '../../accounts/types.js'
+import type { TronAccount } from '../../accounts/types.js'
 import type { Client } from '../../clients/createClient.js'
 import {
   AccountNotFoundError,
@@ -9,6 +9,7 @@ import {
   type ParseAccountErrorType,
   parseAccount,
 } from '../../types/account.js'
+import type { Address } from '../../types/address.js'
 import {
   type AddressToHexErrorType,
   addressToHex,
@@ -22,8 +23,8 @@ import {
   ContractType,
   contractTypeUrlPrefix,
 } from '../../utils/transaction/registry.js'
-import type { RawContract } from '../../utils/transaction/serializeRawData.js'
-import type { WitnessCreateContract } from '../../utils/transaction/types.js'
+import type { RawContractInput } from '../../utils/transaction/serializeRawData.js'
+import type { WitnessCreateContractInput } from '../../utils/transaction/types.js'
 import {
   type BuildAndBroadcastErrorType,
   type BuildAndBroadcastReturnType,
@@ -38,8 +39,12 @@ import {
 } from './utils/buildTransaction.js'
 
 export type ApplyForSrParameters = {
-  /** The signing (applicant) account (falls back to `client.account`). */
-  account?: TronAccount | AccountKey | undefined
+  /**
+   * The owner (applicant) account (falls back to `client.account`). Signing needs
+   * a local account; the `build*` form only reads its address, so an
+   * address string works there.
+   */
+  account?: TronAccount | Address | undefined
   /**
    * Witness page URL (`url`). Dual-form ("flex"): plain text is UTF-8
    * encoded; a `0x`-prefixed value is hex.
@@ -58,7 +63,7 @@ export type ApplyForSrParameters = {
    */
   expirationMs?: bigint | number | undefined
   /**
-   * Optional memo written to `raw_data.data` (hex or raw bytes). Enters the
+   * Optional memo written to `raw_data.data` (`0x` hex or bytes). Enters the
    * signed bytes; the chain charges a memo fee (`getMemoFee`, 1 TRX on
    * mainnet and Nile) on top of the transaction's normal costs.
    */
@@ -92,7 +97,7 @@ export type BuildApplyForSrErrorType =
 function assemble(
   client: Client,
   parameters: ApplyForSrParameters,
-): { account: TronAccount; contract: RawContract } {
+): { account: TronAccount; contract: RawContractInput } {
   const { url } = parameters
 
   // Resolve the owner/signing account (per-call, else hoisted on the Client).
@@ -100,12 +105,12 @@ function assemble(
   if (!source) throw new AccountNotFoundError()
   const account = parseAccount(source)
 
-  const value: WitnessCreateContract = {
+  const value: WitnessCreateContractInput = {
     owner_address: addressToHex(account.address),
     url: flexToHex(url),
   }
 
-  const contract: RawContract = {
+  const contract: RawContractInput = {
     type: ContractType.WitnessCreateContract,
     parameter: {
       type_url: `${contractTypeUrlPrefix}WitnessCreateContract`,

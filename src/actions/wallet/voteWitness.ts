@@ -1,4 +1,4 @@
-import type { AccountKey, TronAccount } from '../../accounts/types.js'
+import type { TronAccount } from '../../accounts/types.js'
 import type { Client } from '../../clients/createClient.js'
 import {
   AccountNotFoundError,
@@ -18,8 +18,8 @@ import {
   ContractType,
   contractTypeUrlPrefix,
 } from '../../utils/transaction/registry.js'
-import type { RawContract } from '../../utils/transaction/serializeRawData.js'
-import type { VoteWitnessContract } from '../../utils/transaction/types.js'
+import type { RawContractInput } from '../../utils/transaction/serializeRawData.js'
+import type { VoteWitnessContractInput } from '../../utils/transaction/types.js'
 import {
   type BuildAndBroadcastErrorType,
   type BuildAndBroadcastReturnType,
@@ -42,8 +42,12 @@ export type WitnessVote = {
 }
 
 export type VoteWitnessParameters = {
-  /** The signing (voter) account (falls back to `client.account`). */
-  account?: TronAccount | AccountKey | undefined
+  /**
+   * The owner (voter) account (falls back to `client.account`). Signing needs
+   * a local account; the `build*` form only reads its address, so an
+   * address string works there.
+   */
+  account?: TronAccount | Address | undefined
   /** Votes to cast (replaces the account's current votes). */
   votes: WitnessVote[]
   /**
@@ -59,7 +63,7 @@ export type VoteWitnessParameters = {
    */
   expirationMs?: bigint | number | undefined
   /**
-   * Optional memo written to `raw_data.data` (hex or raw bytes). Enters the
+   * Optional memo written to `raw_data.data` (`0x` hex or bytes). Enters the
    * signed bytes; the chain charges a memo fee (`getMemoFee`, 1 TRX on
    * mainnet and Nile) on top of the transaction's normal costs.
    */
@@ -91,7 +95,7 @@ export type BuildVoteWitnessErrorType =
 function assemble(
   client: Client,
   parameters: VoteWitnessParameters,
-): { account: TronAccount; contract: RawContract } {
+): { account: TronAccount; contract: RawContractInput } {
   const { votes } = parameters
 
   // Resolve the owner/signing account (per-call, else hoisted on the Client).
@@ -100,7 +104,7 @@ function assemble(
   const account = parseAccount(source)
 
   // Build the VoteWitnessContract (addresses enter the body as 41-hex).
-  const value: VoteWitnessContract = {
+  const value: VoteWitnessContractInput = {
     owner_address: addressToHex(account.address),
     votes: votes.map((vote) => ({
       vote_address: addressToHex(vote.voteAddress),
@@ -108,7 +112,7 @@ function assemble(
     })),
   }
 
-  const contract: RawContract = {
+  const contract: RawContractInput = {
     type: ContractType.VoteWitnessContract,
     parameter: {
       type_url: `${contractTypeUrlPrefix}VoteWitnessContract`,

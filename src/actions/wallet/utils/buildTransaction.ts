@@ -1,6 +1,13 @@
 import type { SignableTransaction } from '../../../accounts/types.js'
 import type { Client } from '../../../clients/createClient.js'
-import { BaseError, type BaseErrorType } from '../../../errors/base.js'
+import {
+  InvalidParameterError,
+  type InvalidParameterErrorType,
+} from '../../../errors/parameter.js'
+import {
+  PermissionError,
+  type PermissionErrorType,
+} from '../../../errors/transaction.js'
 import type { ErrorType } from '../../../errors/utils.js'
 import type { ByteArray, Hex } from '../../../types/misc.js'
 import {
@@ -13,14 +20,17 @@ import {
   type DecodeRawDataErrorType,
   decodeRawData,
 } from '../../../utils/transaction/decodeRawData.js'
-import { int64InputToBigInt } from '../../../utils/transaction/int64.js'
 import {
-  type DeriveRefBlockParamsErrorType,
+  type Int64InputToBigIntErrorType,
+  int64InputToBigInt,
+} from '../../../utils/transaction/int64.js'
+import {
+  type FillBlockHeaderErrorType,
   fillBlockHeader,
 } from '../../../utils/transaction/prepareTransaction.js'
 import {
-  type RawContract,
-  type RawData,
+  type RawContractInput,
+  type RawDataInput,
   type SerializeRawDataErrorType,
   serializeRawData,
 } from '../../../utils/transaction/serializeRawData.js'
@@ -51,22 +61,24 @@ export type TransactionHeader = {
 
 /**
  * Memo input: `0x`-prefixed hex or raw bytes. Written to `raw_data.data`
- * verbatim — a UTF-8 text memo is the caller's bytes to produce (e.g.
- * `stringToBytes`/`toHex`), never guessed from a plain string.
+ * verbatim. A text memo is encoded by the caller with `stringToHex`.
  */
 export type MemoInput = Hex | ByteArray
 
 export type BuildTransactionParameters = {
   /** The single `Transaction.Contract` to wrap in the transaction. */
-  contract: RawContract
-  /** Energy/bandwidth fee ceiling in SUN (`raw_data.fee_limit`). */
+  contract: RawContractInput
+  /**
+   * Energy/bandwidth fee ceiling in SUN (`raw_data.fee_limit`), greater than
+   * 0. Used by contract calls and deployments; omit it for system contracts.
+   */
   feeLimit?: bigint | undefined
   /**
-   * Optional memo, written to `raw_data.data` (hex or raw bytes). Enters the
+   * Optional memo, written to `raw_data.data` (`0x` hex or bytes). Enters the
    * signed bytes. The chain charges a memo fee on top of the transaction's
    * normal costs (`getMemoFee` chain parameter — 1 TRX on mainnet and Nile).
-   * An empty memo is rejected: zero bytes serialize to no field at all, which
-   * would silently build a memo-less transaction.
+   * An empty memo is rejected: proto3 omits an empty `data` field, so zero
+   * bytes would serialize as a transaction without a memo.
    */
   memo?: MemoInput | undefined
   /**
@@ -103,17 +115,19 @@ export type BuildTransactionReturnType = SignableTransaction & {
 
 export type BuildTransactionErrorType =
   | BareHexErrorType
-  | BaseErrorType
+  | InvalidParameterErrorType
+  | PermissionErrorType
   | DecodeRawDataErrorType
-  | DeriveRefBlockParamsErrorType
+  | FillBlockHeaderErrorType
   | GetNowBlockErrorType
+  | Int64InputToBigIntErrorType
   | SerializeRawDataErrorType
   | Sha256ErrorType
   | ErrorType
 
 /**
  * The shared TRON build phase extracted from {@link buildAndBroadcast}: wrap a
- * single already-built `RawContract` into a `raw_data` model, attach `fee_limit`
+ * single already-built `RawContractInput` into a `raw_data` model, attach `fee_limit`
  * / the `memo` bytes (`raw_data.data`) when supplied, fill its TaPoS reference
  * fields + `timestamp` +
  * `expiration`, then locally compute the `txID` and `raw_data_hex`. Nothing is
@@ -136,28 +150,44 @@ export async function buildTransaction(
   const { contract, feeLimit, memo, permissionId, blockHeader, expirationMs } =
     parameters
 
-  // Normalize and validate the memo once, here (single choke point for every
-  // action) and BEFORE any node call. Zero bytes are refused: proto3 drops an
-  // empty `data` from the wire, so an "empty memo" would silently build a
-  // transaction carrying no memo at all. Non-hex or odd-nibble strings are
-  // refused too — the serializer would otherwise left-pad a stray nibble and
-  // quietly rewrite the memo's bytes.
+  // The memo is normalized and validated here, for every action, before any
+  // node call. It carries at least one byte: proto3 omits an empty `data`
+  // field, so zero bytes would serialize as a transaction without a memo. A
+  // string is read as hex only with its `0x` prefix and must be whole-byte
+  // hex; text is encoded by the caller (`stringToHex`).
   let data: string | undefined
   if (memo !== undefined) {
     if (typeof memo !== 'string' && !(memo instanceof Uint8Array))
-      throw new BaseError(
+      throw new InvalidParameterError(
         'Invalid memo: expected `0x`-prefixed hex or raw bytes (Uint8Array).',
+        { param: 'memo', reason: 'type' },
+      )
+    if (typeof memo === 'string' && !memo.startsWith('0x'))
+      throw new InvalidParameterError(
+        'Invalid memo: a string memo must be `0x`-prefixed hex. Encode a text memo with `stringToHex`.',
+        { param: 'memo', reason: 'format' },
       )
     data = bareHex(memo)
     if (data === '')
-      throw new BaseError(
+      throw new InvalidParameterError(
         'Empty memo: `memo` must carry at least one byte (omit it for no memo).',
+        { param: 'memo', reason: 'range' },
       )
     if (!/^(?:[0-9a-f]{2})+$/.test(data))
-      throw new BaseError(
-        'Invalid memo: not whole-byte hex (odd length or non-hex characters). Encode text memos to hex first (e.g. via `toHex`).',
+      throw new InvalidParameterError(
+        'Invalid memo: not whole-byte hex (odd length or non-hex characters).',
+        { param: 'memo', reason: 'format' },
       )
   }
+
+  // A fee limit is given only for contract calls and deployments; when given
+  // it is a positive amount of SUN. System contracts pass none and carry no
+  // `fee_limit` field.
+  if (feeLimit !== undefined && int64InputToBigInt('feeLimit', feeLimit) <= 0n)
+    throw new InvalidParameterError(
+      `Invalid feeLimit: ${feeLimit}. Expected a positive amount of SUN.`,
+      { param: 'feeLimit', reason: 'range' },
+    )
 
   // Reject a malformed permission id here, before any node call — the same
   // guard `multiSignTransaction` applies. This is the canonical place to bind
@@ -172,8 +202,9 @@ export async function buildTransaction(
     permissionId !== undefined &&
     (!Number.isInteger(permissionId) || permissionId < 0)
   )
-    throw new BaseError(
+    throw new PermissionError(
       `Invalid multi-sig permission id: ${permissionId}. Expected a non-negative integer (an active permission's id is >= 2).`,
+      { permissionId },
     )
 
   // Bake the permission id into the contract before the id is derived, so the
@@ -184,7 +215,7 @@ export async function buildTransaction(
       : contract
 
   // Wrap the contract in the raw_data model (fee_limit / data only when given).
-  let rawData: RawData = { contract: [boundContract] }
+  let rawData: RawDataInput = { contract: [boundContract] }
   if (feeLimit !== undefined) rawData = { ...rawData, fee_limit: feeLimit }
   if (data !== undefined) rawData = { ...rawData, data }
 
@@ -207,23 +238,31 @@ export async function buildTransaction(
       typeof ref_block_bytes !== 'string' ||
       !/^[0-9a-fA-F]{4}$/.test(ref_block_bytes)
     )
-      throw new BaseError(
+      throw new InvalidParameterError(
         `Invalid blockHeader.ref_block_bytes: expected 2 bytes of bare hex, got ${
           typeof ref_block_bytes === 'string'
             ? `"${ref_block_bytes}"`
             : typeof ref_block_bytes
         }.`,
+        {
+          param: 'blockHeader.ref_block_bytes',
+          reason: typeof ref_block_bytes === 'string' ? 'format' : 'type',
+        },
       )
     if (
       typeof ref_block_hash !== 'string' ||
       !/^[0-9a-fA-F]{16}$/.test(ref_block_hash)
     )
-      throw new BaseError(
+      throw new InvalidParameterError(
         `Invalid blockHeader.ref_block_hash: expected 8 bytes of bare hex, got ${
           typeof ref_block_hash === 'string'
             ? `"${ref_block_hash}"`
             : typeof ref_block_hash
         }.`,
+        {
+          param: 'blockHeader.ref_block_hash',
+          reason: typeof ref_block_hash === 'string' ? 'format' : 'type',
+        },
       )
     for (const [name, value] of [
       ['timestamp', timestamp],
@@ -233,8 +272,9 @@ export async function buildTransaction(
       // a field-named error instead of surfacing one from deep inside the
       // serializer.
       if (int64InputToBigInt(`blockHeader.${name}`, value) <= 0n)
-        throw new BaseError(
+        throw new InvalidParameterError(
           `Invalid blockHeader.${name}: ${value}. Expected a positive timestamp in ms.`,
+          { param: `blockHeader.${name}`, reason: 'range' },
         )
     }
     // Exactly the four declared fields, from the vetted locals. Spreading the
@@ -264,8 +304,8 @@ export async function buildTransaction(
 
   // Canonicalize once through the encode∘decode roundtrip so the built
   // transaction is the canonical node-JSON shape end to end (flexible
-  // encode-side inputs — bigint, 0x-hex, Base58 addresses — never leak out),
-  // then derive the id locally from those bytes (never trusted from a node).
+  // encode-side inputs — bigint, 0x-hex, Base58 addresses — do not appear in
+  // the output), then derive the id locally from those bytes.
   const bytes = serializeRawData(rawData)
   const canonical = decodeRawData(bytes)
   return {

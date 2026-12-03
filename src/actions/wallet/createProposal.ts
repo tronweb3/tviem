@@ -1,6 +1,9 @@
-import type { AccountKey, TronAccount } from '../../accounts/types.js'
+import type { TronAccount } from '../../accounts/types.js'
 import type { Client } from '../../clients/createClient.js'
-import { BaseError, type BaseErrorType } from '../../errors/base.js'
+import {
+  InvalidParameterError,
+  type InvalidParameterErrorType,
+} from '../../errors/parameter.js'
 import {
   AccountNotFoundError,
   type AccountNotFoundErrorType,
@@ -10,17 +13,21 @@ import {
   type ParseAccountErrorType,
   parseAccount,
 } from '../../types/account.js'
+import type { Address } from '../../types/address.js'
 import {
   type AddressToHexErrorType,
   addressToHex,
 } from '../../utils/address/addressToHex.js'
-import { int64InputToBigInt } from '../../utils/transaction/int64.js'
+import {
+  type Int64InputToBigIntErrorType,
+  int64InputToBigInt,
+} from '../../utils/transaction/int64.js'
 import {
   ContractType,
   contractTypeUrlPrefix,
 } from '../../utils/transaction/registry.js'
-import type { RawContract } from '../../utils/transaction/serializeRawData.js'
-import type { ProposalCreateContract } from '../../utils/transaction/types.js'
+import type { RawContractInput } from '../../utils/transaction/serializeRawData.js'
+import type { ProposalCreateContractInput } from '../../utils/transaction/types.js'
 import {
   type BuildAndBroadcastErrorType,
   type BuildAndBroadcastReturnType,
@@ -51,8 +58,12 @@ export type ProposalParametersInput =
   | Record<number, number | bigint>
 
 export type CreateProposalParameters = {
-  /** The signing (proposer) account (falls back to `client.account`). */
-  account?: TronAccount | AccountKey | undefined
+  /**
+   * The owner (proposer) account (falls back to `client.account`). Signing needs
+   * a local account; the `build*` form only reads its address, so an
+   * address string works there.
+   */
+  account?: TronAccount | Address | undefined
   /** Proposed chain-parameter changes. */
   parameters: ProposalParametersInput
   /**
@@ -68,7 +79,7 @@ export type CreateProposalParameters = {
    */
   expirationMs?: bigint | number | undefined
   /**
-   * Optional memo written to `raw_data.data` (hex or raw bytes). Enters the
+   * Optional memo written to `raw_data.data` (`0x` hex or bytes). Enters the
    * signed bytes; the chain charges a memo fee (`getMemoFee`, 1 TRX on
    * mainnet and Nile) on top of the transaction's normal costs.
    */
@@ -78,8 +89,9 @@ export type CreateProposalReturnType = BuildAndBroadcastReturnType
 
 export type CreateProposalErrorType =
   | AccountNotFoundErrorType
-  | BaseErrorType
+  | InvalidParameterErrorType
   | BuildAndBroadcastErrorType
+  | Int64InputToBigIntErrorType
   | ParseAccountErrorType
   | AddressToHexErrorType
   | ErrorType
@@ -92,8 +104,9 @@ export type BuildCreateProposalReturnType = BuildTransactionReturnType
 
 export type BuildCreateProposalErrorType =
   | AccountNotFoundErrorType
-  | BaseErrorType
+  | InvalidParameterErrorType
   | BuildTransactionErrorType
+  | Int64InputToBigIntErrorType
   | ParseAccountErrorType
   | AddressToHexErrorType
   | ErrorType
@@ -111,14 +124,23 @@ function normalizeParameters(
 ): { key: bigint; value: bigint }[] {
   const entries = Array.isArray(input)
     ? input.map((entry) => ({
-        key: int64InputToBigInt('proposal parameter key', entry.key),
-        value: int64InputToBigInt('proposal parameter value', entry.value),
+        key: int64InputToBigInt(
+          'proposal parameter key',
+          entry.key,
+          'parameters',
+        ),
+        value: int64InputToBigInt(
+          'proposal parameter value',
+          entry.value,
+          'parameters',
+        ),
       }))
     : Object.keys(input).map((key) => ({
-        key: int64InputToBigInt('proposal parameter key', key),
+        key: int64InputToBigInt('proposal parameter key', key, 'parameters'),
         value: int64InputToBigInt(
           'proposal parameter value',
           input[key as unknown as number] as number | bigint,
+          'parameters',
         ),
       }))
   // `parameters` is a proto3 `map<int64,int64>`: a parser keeps only the LAST
@@ -127,8 +149,9 @@ function normalizeParameters(
   const seen = new Set<bigint>()
   for (const { key } of entries) {
     if (seen.has(key))
-      throw new BaseError(
+      throw new InvalidParameterError(
         `Duplicate proposal parameter key: ${key}. Each chain-parameter id may appear at most once.`,
+        { param: 'parameters', reason: 'conflict' },
       )
     seen.add(key)
   }
@@ -144,18 +167,18 @@ function normalizeParameters(
 function assemble(
   client: Client,
   parameters: CreateProposalParameters,
-): { account: TronAccount; contract: RawContract } {
+): { account: TronAccount; contract: RawContractInput } {
   // Resolve the owner/signing account (per-call, else hoisted on the Client).
   const source = parameters.account ?? client.account
   if (!source) throw new AccountNotFoundError()
   const account = parseAccount(source)
 
-  const value: ProposalCreateContract = {
+  const value: ProposalCreateContractInput = {
     owner_address: addressToHex(account.address),
     parameters: normalizeParameters(parameters.parameters),
   }
 
-  const contract: RawContract = {
+  const contract: RawContractInput = {
     type: ContractType.ProposalCreateContract,
     parameter: {
       type_url: `${contractTypeUrlPrefix}ProposalCreateContract`,

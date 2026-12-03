@@ -4,12 +4,19 @@
 // and must collapse them to the same 20-byte word (address-form invariance —
 // the one genuinely TRON-specific behavior of the digest).
 import { describe, expect, test } from 'vitest'
-
 import { BytesSizeMismatchError } from '../../../src/errors/abi.js'
 import { IntegerOutOfRangeError } from '../../../src/errors/encoding.js'
+import { InvalidParameterError } from '../../../src/errors/parameter.js'
+import {
+  InvalidStructTypeError,
+  TypedDataError,
+} from '../../../src/errors/typedData.js'
 import type { AddressInput, EvmAddress } from '../../../src/types/address.js'
 import { concat } from '../../../src/utils/data/concat.js'
-import { hexToBytes } from '../../../src/utils/encoding/toBytes.js'
+import {
+  hexToBytes,
+  stringToBytes,
+} from '../../../src/utils/encoding/toBytes.js'
 import { keccak256 } from '../../../src/utils/hash/keccak256.js'
 import {
   hashDomain,
@@ -159,6 +166,25 @@ describe('hashTypedData', () => {
     ).toBe('0x323068fb563c40983e7966ebbe74ad221a0b090a483e143ad682d2e764934a03')
   })
 
+  test('includes struct dependencies for a multidimensional array with no items', () => {
+    const typeHash = keccak256(
+      stringToBytes('Batch(Item[][1] items)Item(uint256 id)'),
+    )
+    const itemsHash = keccak256(keccak256('0x'))
+    const batchHash = keccak256(concat([typeHash, itemsHash]))
+
+    expect(
+      hashTypedData({
+        types: {
+          Batch: [{ name: 'items', type: 'Item[][1]' }],
+          Item: [{ name: 'id', type: 'uint256' }],
+        },
+        primaryType: 'Batch',
+        message: { items: [[]] },
+      }),
+    ).toBe(keccak256(concat(['0x1901', hashDomain({}), batchHash])))
+  })
+
   // `validateField` accepts a `Uint8Array` for `bytesN` (it size-checks it),
   // so `encodeField` must encode it too — to the same word as its hex form.
   test('bytesN form invariance: Uint8Array and hex yield the same digest', () => {
@@ -275,6 +301,23 @@ describe('caller-supplied EIP712Domain types', () => {
     expect(hashDomain(customDomain, { EIP712Domain: customDomainType })).toBe(
       '0xf1f80082a6dc4d1d48a0a2b53f22892fba7972a57ed2bbc21ef511a7c1ed0e9f',
     )
+  })
+
+  test('rejects duplicate field names in a custom domain dependency', () => {
+    const types = {
+      EIP712Domain: [{ name: 'apps', type: 'App[]' }],
+      App: [
+        { name: 'name', type: 'string' },
+        { name: 'name', type: 'string' },
+      ],
+    }
+    const domain = { apps: [] }
+    const error = 'Duplicate field name "name" in struct "App".'
+
+    expect(() => hashDomain(domain, types)).toThrow(error)
+    expect(() =>
+      hashTypedData({ domain, types, primaryType: 'EIP712Domain' }),
+    ).toThrow(error)
   })
 
   test('matches the viem oracle digest for a custom domain (domain-only)', () => {
@@ -907,6 +950,32 @@ describe('hashTypedData validation', () => {
     ).toThrow('Struct type "trcToken" is invalid')
   })
 
+  test.each([
+    'bytes32[]',
+    'bytes32[2]',
+    'Item[][2]',
+  ])('rejects an array type used as a struct name (%s)', (type) => {
+    expect(() =>
+      hashTypedData({
+        types: { Batch: [], [type]: [] },
+        primaryType: 'Batch',
+      }),
+    ).toThrow(InvalidStructTypeError)
+  })
+
+  test('hashDomain rejects an array type declared as a struct', () => {
+    expect(() =>
+      hashDomain(
+        { items: {} },
+        {
+          EIP712Domain: [{ name: 'items', type: 'Item[]' }],
+          Item: [],
+          'Item[]': [],
+        },
+      ),
+    ).toThrow(InvalidStructTypeError)
+  })
+
   test('rejects a non-object domain', () => {
     expect(() =>
       hashTypedData({
@@ -1038,5 +1107,280 @@ describe('input hardening', () => {
     ).toThrow(
       'Invalid trcToken value: expected a bigint, number or decimal string',
     )
+  })
+})
+
+describe('TypedDataError', () => {
+  function errorOf(fn: () => unknown): unknown {
+    try {
+      fn()
+    } catch (error) {
+      return error
+    }
+    return undefined
+  }
+
+  test('rejects duplicate field names in a nested schema before validating values', () => {
+    const error = errorOf(() =>
+      hashTypedData({
+        types: {
+          Mail: [{ name: 'to', type: 'Person' }],
+          Person: [
+            { name: 'name', type: 'string' },
+            { name: 'name', type: 'bytes32' },
+          ],
+        },
+        primaryType: 'Mail',
+      }),
+    )
+
+    expect(error).toBeInstanceOf(TypedDataError)
+    expect(error).toMatchObject({
+      path: 'Person.name',
+      shortMessage: 'Duplicate field name "name" in struct "Person".',
+    })
+  })
+
+  test('rejects a non-string field name', () => {
+    const error = errorOf(() =>
+      hashTypedData({
+        types: { Item: [{ name: 123, type: 'string' }] } as never,
+        primaryType: 'Item',
+        message: { 123: 'value' },
+      }),
+    )
+
+    expect(error).toBeInstanceOf(TypedDataError)
+    expect(error).toMatchObject({ path: 'types.Item[0].name' })
+  })
+
+  /** Hashes `{ f: value }` against a one-field struct `T { <type> f }`. */
+  const hashField = (type: string, value: unknown) => () =>
+    hashTypedData({
+      domain,
+      types: { T: [{ name: 'f', type }] },
+      primaryType: 'T',
+      message: { f: value },
+    })
+
+  test.each([
+    ['a missing value', 'string', undefined, 'Missing T.f value'],
+    [
+      'a short fixed-size array',
+      'string[2]',
+      ['a'],
+      'expected an array of length 2',
+    ],
+    [
+      'a non-array for a dynamic array',
+      'string[]',
+      'a',
+      'expected an array, got',
+    ],
+    ['a non-boolean bool', 'bool', 'false', 'Invalid bool value'],
+    ['a non-string string', 'string', 5, 'Invalid string value'],
+    [
+      'an object integer',
+      'uint256',
+      {},
+      'expected a bigint, number or decimal string',
+    ],
+    ['an unsafe-integer number', 'uint256', 2 ** 60, 'is not a safe integer'],
+    [
+      'a non-decimal integer string',
+      'uint256',
+      '0x10',
+      'is not a decimal integer string',
+    ],
+    [
+      'a non-bytes value',
+      'bytes',
+      5,
+      'expected a 0x-prefixed hex string or a Uint8Array',
+    ],
+    [
+      'odd-length bytes hex',
+      'bytes',
+      '0x123',
+      'expected a 0x-prefixed even-length hex string',
+    ],
+  ])('%s carries the field path', (_, type, value, message) => {
+    const error = errorOf(hashField(type, value))
+    expect(error).toBeInstanceOf(TypedDataError)
+    expect(error).toMatchObject({ name: 'TypedDataError', path: 'T.f' })
+    expect((error as TypedDataError).shortMessage).toContain(message)
+  })
+
+  const nestedTypes = {
+    Person: [
+      { name: 'name', type: 'string' },
+      { name: 'wallet', type: 'address' },
+    ],
+    Mail: [
+      { name: 'to', type: 'Person' },
+      { name: 'cc', type: 'Person[]' },
+    ],
+  }
+  const person = { name: 'Bob', wallet: PK2 }
+
+  test('the path follows nested structs', () => {
+    const error = errorOf(() =>
+      hashTypedData({
+        domain,
+        types: nestedTypes,
+        primaryType: 'Mail',
+        message: { to: { name: 'Bob' }, cc: [] },
+      }),
+    )
+    expect(error).toBeInstanceOf(TypedDataError)
+    expect(error).toMatchObject({
+      name: 'TypedDataError',
+      path: 'Mail.to.wallet',
+    })
+    expect((error as TypedDataError).shortMessage).toBe(
+      'Missing Person.wallet value (declared as "address").',
+    )
+  })
+
+  test('a non-object struct value carries the path of the struct field', () => {
+    const error = errorOf(() =>
+      hashTypedData({
+        domain,
+        types: nestedTypes,
+        primaryType: 'Mail',
+        message: { to: 5, cc: [] },
+      }),
+    )
+    expect(error).toBeInstanceOf(TypedDataError)
+    expect(error).toMatchObject({ name: 'TypedDataError', path: 'Mail.to' })
+    expect((error as TypedDataError).shortMessage).toBe(
+      'Invalid Person value: expected an object, got number.',
+    )
+  })
+
+  test('the path indexes array elements', () => {
+    const error = errorOf(() =>
+      hashTypedData({
+        domain,
+        types: nestedTypes,
+        primaryType: 'Mail',
+        message: { to: person, cc: [person, { name: 5, wallet: PK1 }] },
+      }),
+    )
+    expect(error).toBeInstanceOf(TypedDataError)
+    expect(error).toMatchObject({
+      name: 'TypedDataError',
+      path: 'Mail.cc[1].name',
+    })
+  })
+
+  test('an unknown domain field is rooted at EIP712Domain', () => {
+    const error = errorOf(() =>
+      hashTypedData({
+        domain: { ...domain, foo: 1 },
+        types: nestedTypes,
+        primaryType: 'Mail',
+        message: { to: person, cc: [] },
+      }),
+    )
+    expect(error).toBeInstanceOf(TypedDataError)
+    expect(error).toMatchObject({
+      name: 'TypedDataError',
+      path: 'EIP712Domain.foo',
+    })
+    expect((error as TypedDataError).shortMessage).toContain(
+      'Unknown domain field "foo"',
+    )
+  })
+
+  test('a derived domain value is rooted at EIP712Domain', () => {
+    const error = errorOf(() =>
+      hashTypedData({
+        domain: { ...domain, chainId: 'abc' as never },
+        types: nestedTypes,
+        primaryType: 'Mail',
+        message: { to: person, cc: [] },
+      }),
+    )
+    expect(error).toBeInstanceOf(TypedDataError)
+    expect(error).toMatchObject({
+      name: 'TypedDataError',
+      path: 'EIP712Domain.chainId',
+    })
+  })
+
+  test('a declared domain value is rooted at EIP712Domain', () => {
+    const error = errorOf(() =>
+      hashTypedData({
+        domain: {},
+        types: {
+          ...nestedTypes,
+          EIP712Domain: [{ name: 'name', type: 'string' }],
+        },
+        primaryType: 'Mail',
+        message: { to: person, cc: [] },
+      }),
+    )
+    expect(error).toBeInstanceOf(TypedDataError)
+    expect(error).toMatchObject({
+      name: 'TypedDataError',
+      path: 'EIP712Domain.name',
+    })
+    expect((error as TypedDataError).shortMessage).toBe(
+      'Missing EIP712Domain.name value (declared as "string").',
+    )
+  })
+
+  test('an unsupported field type carries no path', () => {
+    const error = errorOf(hashField('bytes33', '0x01'))
+    expect(error).toBeInstanceOf(TypedDataError)
+    expect((error as TypedDataError).name).toBe('TypedDataError')
+    expect((error as TypedDataError).path).toBeUndefined()
+    expect((error as TypedDataError).shortMessage).toBe(
+      'Unsupported TIP-712 field type: "bytes33".',
+    )
+  })
+})
+
+describe('snapshot errors', () => {
+  const failure = (parameters: Record<string, unknown>) => {
+    try {
+      hashTypedData(parameters as never)
+    } catch (error) {
+      return error as InvalidParameterError
+    }
+    throw new Error('expected a throw')
+  }
+  const types = { Mail: [{ name: 'to', type: 'string' }] }
+
+  test('a non-data value is reported under `typedData`', () => {
+    const error = failure({
+      domain: {},
+      types,
+      primaryType: 'Mail',
+      message: { to: () => 'x' },
+    })
+    expect(error).toBeInstanceOf(InvalidParameterError)
+    expect(error).toMatchObject({
+      name: 'InvalidParameterError',
+      param: 'typedData.message.to',
+      reason: 'type',
+    })
+    // The message keeps its own root label.
+    expect(error.shortMessage).toBe(
+      'Cannot clone the transaction: `transaction.message.to` is a function, but a signable transaction must be plain data.',
+    )
+  })
+
+  test('a circular reference names the path below `typedData`', () => {
+    const message: Record<string, unknown> = { to: 'x' }
+    message.self = message
+    expect(
+      failure({ domain: {}, types, primaryType: 'Mail', message }),
+    ).toMatchObject({
+      name: 'InvalidParameterError',
+      param: 'typedData.message.self',
+      reason: 'format',
+    })
   })
 })

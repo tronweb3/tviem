@@ -49,6 +49,12 @@ const trc20Abi = [
   },
 ] as const
 
+// The same function declared `payable`, for the calls that attach a call
+// value: the call value options are typed for payable functions only.
+const payableTrc20Abi = [
+  { ...trc20Abi[0], stateMutability: 'payable' },
+] as const
+
 // Contract + recipient resolve to the same Base58 the gold data encodes
 // (410123456789…01234567 → its 20-byte body 0123456789…01234567 inside the
 // calldata).
@@ -94,7 +100,7 @@ test('sendTrx reproduces the canonical TransferContract gold vector byte-for-byt
   expect(goldSig).toBeDefined()
 
   const { transport, calls, bodyOf } = writeMock()
-  const client = createWalletClient({ account: pk1, transport })
+  const client = createWalletClient({ account: pk1Account, transport })
 
   // to = TPL66VK2… (41-hex 41928c9af0…4d21) / amount 1_000_000 SUN, per params.
   const { txID } = await client.sendTrx({
@@ -159,11 +165,11 @@ test.each(
   expect(goldSig).toBeDefined()
 
   const { transport, calls, bodyOf } = writeMock()
-  const client = createWalletClient({ account: pk1, transport })
+  const client = createWalletClient({ account: pk1Account, transport })
 
   const { txID } = await client.writeContract({
     address: trc20Contract,
-    abi: trc20Abi,
+    abi: payableTrc20Abi,
     functionName: 'transfer',
     args: [trc20Recipient, 1000000n],
     feeLimit,
@@ -226,7 +232,7 @@ function goldByName(cases: TxFixture[], name: string): TxFixture {
 
 /** A pk=1 wallet client over the fixed-block / broadcast-ack mock. */
 function makeClient(transport: ReturnType<typeof writeMock>['transport']) {
-  return createWalletClient({ account: pk1, transport })
+  return createWalletClient({ account: pk1Account, transport })
 }
 type WriteClient = ReturnType<typeof makeClient>
 

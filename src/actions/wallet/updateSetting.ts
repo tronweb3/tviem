@@ -1,6 +1,9 @@
-import type { AccountKey, TronAccount } from '../../accounts/types.js'
+import type { TronAccount } from '../../accounts/types.js'
 import type { Client } from '../../clients/createClient.js'
-import { BaseError, type BaseErrorType } from '../../errors/base.js'
+import {
+  InvalidParameterError,
+  type InvalidParameterErrorType,
+} from '../../errors/parameter.js'
 import {
   AccountNotFoundError,
   type AccountNotFoundErrorType,
@@ -19,8 +22,8 @@ import {
   ContractType,
   contractTypeUrlPrefix,
 } from '../../utils/transaction/registry.js'
-import type { RawContract } from '../../utils/transaction/serializeRawData.js'
-import type { UpdateSettingContract } from '../../utils/transaction/types.js'
+import type { RawContractInput } from '../../utils/transaction/serializeRawData.js'
+import type { UpdateSettingContractInput } from '../../utils/transaction/types.js'
 import {
   type BuildAndBroadcastErrorType,
   type BuildAndBroadcastReturnType,
@@ -35,8 +38,12 @@ import {
 } from './utils/buildTransaction.js'
 
 export type UpdateSettingParameters = {
-  /** The signing (deployer/owner) account (falls back to `client.account`). */
-  account?: TronAccount | AccountKey | undefined
+  /**
+   * The owner (deployer/owner) account (falls back to `client.account`). Signing needs
+   * a local account; the `build*` form only reads its address, so an
+   * address string works there.
+   */
+  account?: TronAccount | Address | undefined
   /** Contract to update. */
   contractAddress: Address
   /** New percentage of energy consumed by the caller, 0..100. */
@@ -54,7 +61,7 @@ export type UpdateSettingParameters = {
    */
   expirationMs?: bigint | number | undefined
   /**
-   * Optional memo written to `raw_data.data` (hex or raw bytes). Enters the
+   * Optional memo written to `raw_data.data` (`0x` hex or bytes). Enters the
    * signed bytes; the chain charges a memo fee (`getMemoFee`, 1 TRX on
    * mainnet and Nile) on top of the transaction's normal costs.
    */
@@ -64,7 +71,7 @@ export type UpdateSettingReturnType = BuildAndBroadcastReturnType
 
 export type UpdateSettingErrorType =
   | AccountNotFoundErrorType
-  | BaseErrorType
+  | InvalidParameterErrorType
   | BuildAndBroadcastErrorType
   | ParseAccountErrorType
   | AddressToHexErrorType
@@ -78,7 +85,7 @@ export type BuildUpdateSettingReturnType = BuildTransactionReturnType
 
 export type BuildUpdateSettingErrorType =
   | AccountNotFoundErrorType
-  | BaseErrorType
+  | InvalidParameterErrorType
   | BuildTransactionErrorType
   | ParseAccountErrorType
   | AddressToHexErrorType
@@ -88,15 +95,16 @@ export type BuildUpdateSettingErrorType =
 function assemble(
   client: Client,
   parameters: UpdateSettingParameters,
-): { account: TronAccount; contract: RawContract } {
+): { account: TronAccount; contract: RawContractInput } {
   const { contractAddress, consumeUserResourcePercent } = parameters
 
   // `UpdateSettingContractActuator.validate()` rejects anything outside
   // [0, 100] ("percent not in [0, 100]"), so an out-of-range value would
   // sign a doomed transaction.
   if (consumeUserResourcePercent < 0n || consumeUserResourcePercent > 100n)
-    throw new BaseError(
+    throw new InvalidParameterError(
       `Invalid consumeUserResourcePercent: ${consumeUserResourcePercent}. Expected a percentage in [0, 100].`,
+      { param: 'consumeUserResourcePercent', reason: 'range' },
     )
 
   // Resolve the owner/signing account (per-call, else hoisted on the Client).
@@ -104,13 +112,13 @@ function assemble(
   if (!source) throw new AccountNotFoundError()
   const account = parseAccount(source)
 
-  const value: UpdateSettingContract = {
+  const value: UpdateSettingContractInput = {
     owner_address: addressToHex(account.address),
     contract_address: addressToHex(contractAddress),
     consume_user_resource_percent: consumeUserResourcePercent,
   }
 
-  const contract: RawContract = {
+  const contract: RawContractInput = {
     type: ContractType.UpdateSettingContract,
     parameter: {
       type_url: `${contractTypeUrlPrefix}UpdateSettingContract`,

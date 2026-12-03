@@ -1,4 +1,10 @@
 // Read (public) + write (wallet) action surface, plus the `getContract` facade.
+export type {
+  DecodedEvent,
+  DecodedEventArgs,
+  EventFilterArgs,
+  ParsedEvent,
+} from '../types/log.js'
 // biome-ignore lint/performance/noBarrelFile: entrypoint module
 export {
   type GetContractErrorType,
@@ -53,8 +59,6 @@ export {
   type GetChainParametersErrorType,
   type GetChainParametersReturnType,
   getChainParameters,
-  getEnergyFee,
-  getTransactionFee,
 } from './public/getChainParameters.js'
 export {
   type BlockTag,
@@ -102,7 +106,6 @@ export {
   triggerConstantContract,
 } from './public/triggerConstantContract.js'
 export {
-  type TransactionReceipt,
   type WaitForTransactionReceiptErrorType,
   type WaitForTransactionReceiptParameters,
   type WaitForTransactionReceiptReturnType,

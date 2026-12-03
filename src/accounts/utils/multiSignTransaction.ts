@@ -1,16 +1,23 @@
-import { BaseError, type BaseErrorType } from '../../errors/base.js'
+import {
+  PermissionError,
+  type PermissionErrorType,
+  TransactionIntegrityError,
+  type TransactionIntegrityErrorType,
+} from '../../errors/transaction.js'
 import type { ErrorType } from '../../errors/utils.js'
+import type { AddressInput } from '../../types/address.js'
 import type { Hex } from '../../types/misc.js'
 import { getTransactionId, toRawDataHex } from '../../utils/index.js'
 import {
   type CloneTransactionErrorType,
   cloneTransaction,
 } from '../../utils/transaction/cloneTransaction.js'
+import type { RawData } from '../../utils/transaction/serializeRawData.js'
 import { txCheck } from '../../utils/transaction/txCheck.js'
 import type { SignableTransaction } from '../types.js'
 import {
   type SignTransactionErrorType,
-  signTransaction,
+  signTransactionAs,
 } from './signTransaction.js'
 
 export type MultiSignTransactionParameters = {
@@ -30,7 +37,8 @@ export type MultiSignTransactionParameters = {
 export type MultiSignTransactionErrorType =
   | CloneTransactionErrorType
   | SignTransactionErrorType
-  | BaseErrorType
+  | PermissionErrorType
+  | TransactionIntegrityErrorType
   | ErrorType
 
 /**
@@ -41,10 +49,9 @@ export type MultiSignTransactionErrorType =
  * `multiSign` method and the `multiSign` wallet action.
  *
  * Before anything else the transaction is snapshotted into plain data
- * ({@link cloneTransaction}), each property read exactly once — so a getter
- * or `Proxy` on the caller's object cannot show `txCheck` an honest model
- * and hand the recompute below a different one (check-versus-use). All
- * guards and the recompute run on that copy.
+ * ({@link cloneTransaction}), each property read exactly once, so `txCheck`
+ * and the recompute below see the same model. All guards and the recompute
+ * run on that copy.
  *
  * The multi-sig guards AND the bind live here; the transaction must arrive
  * as a self-consistent `txID` + `raw_data` + `raw_data_hex` triple (it is
@@ -83,15 +90,15 @@ export function multiSignTransaction(
   parameters: MultiSignTransactionParameters,
 ): SignableTransaction {
   const { privateKey } = parameters
-  // Snapshot before ANY read is trusted: a getter/Proxy on the caller's
-  // object could otherwise answer txCheck with an honest model and hand the
-  // recompute below a different one (check-versus-use) — yielding a valid
-  // signature over bytes that were never checked. Every guard and the
+  // Snapshot first, so txCheck and the recompute below read the same model
+  // even when the input uses getters or a Proxy. Every guard and the
   // recompute run on this plain copy.
   const transaction = cloneTransaction(parameters.transaction)
 
   if (!txCheck(transaction))
-    throw new BaseError('The transaction failed its integrity check (txCheck).')
+    throw new TransactionIntegrityError(
+      'The transaction failed its integrity check (txCheck).',
+    )
 
   const { raw_data } = transaction
 
@@ -102,8 +109,9 @@ export function multiSignTransaction(
     permissionId !== undefined &&
     (!Number.isInteger(permissionId) || permissionId < 0)
   )
-    throw new BaseError(
+    throw new PermissionError(
       `Invalid multi-sig permission id: ${permissionId}. Expected a non-negative integer (an active permission's id is >= 2).`,
+      { permissionId },
     )
 
   // A transaction already bound to a different id is never re-bound — that
@@ -113,8 +121,9 @@ export function multiSignTransaction(
       contract.Permission_id !== undefined &&
       contract.Permission_id !== permissionId
     )
-      throw new BaseError(
+      throw new PermissionError(
         `Permission id mismatch: the transaction is bound to permission ${contract.Permission_id}, but ${permissionId} was supplied.`,
+        { permissionId },
       )
 
   // A fresh positive bind changes the serialized bytes (id 0 encodes to
@@ -125,8 +134,9 @@ export function multiSignTransaction(
     raw_data.contract.some((contract) => contract.Permission_id === undefined)
 
   if (binds && transaction.signature?.length)
-    throw new BaseError(
+    throw new PermissionError(
       `Cannot bind permission id ${permissionId}: the transaction already carries ${transaction.signature.length} signature(s) over the unbound bytes; binding now would invalidate them.`,
+      { permissionId },
     )
 
   // All guards passed — write the permission id into every contract. A fresh
@@ -142,7 +152,7 @@ export function multiSignTransaction(
       }
     : raw_data
 
-  return signTransaction({
+  return signTransactionAs({
     transaction: {
       ...transaction,
       txID: getTransactionId(bound),
@@ -150,6 +160,17 @@ export function multiSignTransaction(
       raw_data_hex: toRawDataHex(bound),
     },
     privateKey,
-    address: (raw_data.contract[0]?.parameter.value as any).owner_address,
+    address: ownerAddressOf(raw_data),
   })
+}
+
+/** The first contract's `owner_address`; a codec-less body has none. */
+function ownerAddressOf(raw_data: RawData): AddressInput {
+  const value = raw_data.contract[0]?.parameter.value
+  if (typeof value !== 'object')
+    throw new TransactionIntegrityError(
+      'The transaction has no readable owner_address.',
+      { field: 'owner_address' },
+    )
+  return value.owner_address as AddressInput
 }

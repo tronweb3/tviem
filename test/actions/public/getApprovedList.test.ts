@@ -3,9 +3,9 @@ import type { SignableTransaction } from '../../../src/accounts/types.js'
 import { signTransaction } from '../../../src/accounts/utils/signTransaction.js'
 import { getApprovedList } from '../../../src/actions/public/getApprovedList.js'
 import { createPublicClient } from '../../../src/clients/createPublicClient.js'
-import { BaseError } from '../../../src/errors/base.js'
 import { TronContractValidateError } from '../../../src/errors/node.js'
-import { TransactionTamperedError } from '../../../src/errors/rpc.js'
+import { MissingFieldError } from '../../../src/errors/parameter.js'
+import { TransactionMismatchError } from '../../../src/errors/rpc.js'
 import type { TronHexAddress } from '../../../src/types/address.js'
 import { toBase58 } from '../../../src/utils/address/toBase58.js'
 import { decodeRawData } from '../../../src/utils/transaction/decodeRawData.js'
@@ -114,7 +114,7 @@ test('a SUCCESS body carrying a message is still recovered', async () => {
   expect(result.result?.code).toBe('SUCCESS')
 })
 
-test('throws TransactionTamperedError when the node echoes a different txID', async () => {
+test('throws TransactionMismatchError when the node echoes a different txID', async () => {
   const { transport } = createMockTransport({
     responses: {
       getapprovedlist: {
@@ -133,7 +133,7 @@ test('throws TransactionTamperedError when the node echoes a different txID', as
   const client = createPublicClient({ transport })
   await expect(
     getApprovedList(client, { transaction: tx }),
-  ).rejects.toBeInstanceOf(TransactionTamperedError)
+  ).rejects.toBeInstanceOf(TransactionMismatchError)
 })
 
 test('checks the echo against the transaction that was sent, not a later read of the caller object', async () => {
@@ -165,7 +165,7 @@ test('checks the echo against the transaction that was sent, not a later read of
   expect(result.transaction.raw_data_hex).toBe(tx.raw_data_hex)
 })
 
-test('flags a tampered echo even when the caller object has changed to match it', async () => {
+test('flags a mismatched echo even when the caller object has changed to match it', async () => {
   // The reverse swap: the node echoes bytes it was never sent, and by the
   // time the response lands the caller's object reads as those same bytes. A
   // check against a fresh read would pass and bless the forged transaction.
@@ -190,14 +190,14 @@ test('flags a tampered echo even when the caller object has changed to match it'
 
   await expect(
     getApprovedList(client, { transaction: local }),
-  ).rejects.toBeInstanceOf(TransactionTamperedError)
+  ).rejects.toBeInstanceOf(TransactionMismatchError)
 })
 
 // Signing accepts any address spelling the serializer does (it is the same
 // bytes), and hands the caller's spelling back — so a transaction rendered
 // `visible: true` reaches this boundary signed and intact. The node reads
 // `raw_data` as `visible: false` JSON, so what is sent is the canonical
-// rendering of the checked bytes.
+// rendering of raw_data_hex.
 const visibleRawData = {
   ...boundRawData,
   contract: boundRawData.contract.map((contract) => {
@@ -281,19 +281,39 @@ test('an honest bare-hex echo of a `0x`-spelled transaction is not tampering', a
   expect(result.approvedList).toEqual(['TMVQGm1qAQYVdetCeGRRkTWYYrLXuHK2HC'])
 })
 
-test('refuses a raw_data model that does not serialize to raw_data_hex, before any request', async () => {
+test('inspects the model decoded from raw_data_hex when the supplied model differs', async () => {
+  const { transport, bodyOf } = createMockTransport({
+    responses: { getapprovedlist: { response: {} } },
+  })
+  const client = createPublicClient({ transport })
+
+  const result = await getApprovedList(client, {
+    transaction: {
+      ...tx,
+      raw_data: { ...tx.raw_data, fee_limit: 1_000_000 },
+    },
+  })
+
+  expect(bodyOf('getapprovedlist')).toEqual(tx)
+  expect(result.transaction).toEqual(tx)
+})
+
+test.each([
+  ['raw_data_hex', { raw_data_hex: '' }],
+  ['txID', { txID: '' }],
+  ['raw_data_hex', { raw_data_hex: '', txID: '' }],
+])('names the absent `%s` on a MissingFieldError, before any request', async (field, absent) => {
   const { transport, calls } = createMockTransport({ responses: {} })
   const client = createPublicClient({ transport })
 
   const err = (await getApprovedList(client, {
-    transaction: {
-      ...tx,
-      // A drifted model: the bytes (and signatures) say something else, and
-      // the node would inspect the model.
-      raw_data: { ...tx.raw_data, fee_limit: 1_000_000n },
-    },
-  }).catch((e) => e)) as BaseError
-  expect(err).toBeInstanceOf(BaseError)
-  expect(err.message).toContain('integrity check (txCheck)')
+    transaction: { ...tx, ...absent },
+  }).catch((e) => e)) as MissingFieldError
+  expect(err).toBeInstanceOf(MissingFieldError)
+  expect(err.name).toBe('MissingFieldError')
+  expect(err.field).toBe(field)
+  expect(err.shortMessage).toBe(
+    'getApprovedList requires a built transaction carrying `raw_data_hex` and `txID` (sign or multiSign it first).',
+  )
   expect(calls).toHaveLength(0)
 })

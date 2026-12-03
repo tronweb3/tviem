@@ -1,21 +1,27 @@
-import { expect, test } from 'vitest'
+import { expect, expectTypeOf, test } from 'vitest'
+import type { SignableTransaction } from '../../../../src/accounts/types.js'
 import {
+  type BuildTransactionErrorType,
   buildTransaction,
   type TransactionHeader,
 } from '../../../../src/actions/wallet/utils/buildTransaction.js'
 import { createPublicClient } from '../../../../src/clients/createPublicClient.js'
-import { parseAccount } from '../../../../src/types/account.js'
+import { InvalidParameterError } from '../../../../src/errors/parameter.js'
+import {
+  InvalidBlockHeaderError,
+  PermissionError,
+} from '../../../../src/errors/transaction.js'
 import { addressToHex } from '../../../../src/utils/address/addressToHex.js'
 import {
   ContractType,
   contractTypeUrlPrefix,
 } from '../../../../src/utils/transaction/registry.js'
-import type { RawContract } from '../../../../src/utils/transaction/serializeRawData.js'
+import type { RawContractInput } from '../../../../src/utils/transaction/serializeRawData.js'
 import { rpc } from '../../../fixtures/rpc/loader.js'
 import { createMockTransport } from '../../../mock/createMockTransport.js'
 
-// pk = 1 → address TMVQGm1qAQYVdetCeGRRkTWYYrLXuHK2HC.
-const pk1 = `0x${'0'.repeat(63)}1` as const
+// The address of pk = 1. Building needs only the owner address, no key.
+const owner = 'TMVQGm1qAQYVdetCeGRRkTWYYrLXuHK2HC'
 
 function buildMock() {
   return createMockTransport({
@@ -23,13 +29,13 @@ function buildMock() {
   })
 }
 
-function freezeContract(): RawContract {
+function freezeContract(): RawContractInput {
   return {
     type: ContractType.FreezeBalanceV2Contract,
     parameter: {
       type_url: `${contractTypeUrlPrefix}FreezeBalanceV2Contract`,
       value: {
-        owner_address: addressToHex(parseAccount(pk1).address),
+        owner_address: addressToHex(owner),
         frozen_balance: 1000000n,
       },
     },
@@ -37,9 +43,8 @@ function freezeContract(): RawContract {
 }
 
 /** The `Permission_id` the built transaction carries, if any. */
-function permissionIdOf(tx: { raw_data: { contract: unknown[] } }) {
-  const contracts = tx.raw_data.contract as { Permission_id?: number }[]
-  return contracts[0]!.Permission_id
+function permissionIdOf(tx: SignableTransaction) {
+  return tx.raw_data.contract[0]!.Permission_id
 }
 
 test('binds a valid permission id, and omits the field for the owner id 0', async () => {
@@ -78,6 +83,40 @@ test('rejects a negative or non-integer permission id', async () => {
   await expect(build(1.5)).rejects.toThrow(
     'Invalid multi-sig permission id: 1.5. Expected a non-negative integer',
   )
+})
+
+test('writes a positive feeLimit to fee_limit, and no field when it is omitted', async () => {
+  const { transport } = buildMock()
+  const client = createPublicClient({ transport })
+
+  // A system contract passes no feeLimit: the transaction has no fee_limit.
+  const system = await buildTransaction(client, { contract: freezeContract() })
+  expect('fee_limit' in system.raw_data).toBe(false)
+
+  for (const feeLimit of [1n, 150_000_000n]) {
+    const tx = await buildTransaction(client, {
+      contract: freezeContract(),
+      feeLimit,
+    })
+    expect((tx.raw_data as { fee_limit?: number }).fee_limit).toBe(
+      Number(feeLimit),
+    )
+  }
+})
+
+test('rejects a feeLimit of 0 or less before any node call', async () => {
+  const { transport, calls } = buildMock()
+  const client = createPublicClient({ transport })
+  for (const feeLimit of [0n, -1n, -150_000_000n]) {
+    const err = await buildTransaction(client, {
+      contract: freezeContract(),
+      feeLimit,
+    }).catch((e) => e)
+    expect(err).toBeInstanceOf(InvalidParameterError)
+    expect(err.param).toBe('feeLimit')
+    expect(err.reason).toBe('range')
+  }
+  expect(calls).toHaveLength(0)
 })
 
 test('rejects the permission id before any node call', async () => {
@@ -238,4 +277,149 @@ test('leaves a large permission id to the node', async () => {
     permissionId: 1000,
   })
   expect(permissionIdOf(tx)).toBe(1000)
+})
+
+test('the built raw_data is the decoded model: its contract narrows by `type`', async () => {
+  const { transport } = buildMock()
+  const client = createPublicClient({ transport })
+
+  // The contract goes in as an INPUT (numeric wire type, Base58 and 0x
+  // addresses, a bigint amount) and comes back DECODED: the type as its name,
+  // addresses as 41-hex strings, int64 as a number. Checking `type` is all it
+  // takes to read the message's fields — no cast.
+  const tx = await buildTransaction(client, {
+    contract: {
+      type: ContractType.TransferContract,
+      parameter: {
+        type_url: `${contractTypeUrlPrefix}TransferContract`,
+        value: {
+          owner_address: owner,
+          to_address: `0x${addressToHex(owner)}`,
+          amount: 1000000n,
+        },
+      },
+    },
+  })
+
+  const [contract] = tx.raw_data.contract
+  expect(contract?.type).toBe('TransferContract')
+  // Before the check `value` is the whole union (a bare-hex string for a
+  // codec-less type), so a TransferContract field is not reachable yet.
+  // @ts-expect-error -- `amount` exists only on the TransferContract member
+  contract!.parameter.value.amount
+  if (contract?.type !== 'TransferContract')
+    throw new Error('expected a TransferContract')
+
+  const { owner_address, to_address, amount } = contract.parameter.value
+  expectTypeOf(contract.type).toEqualTypeOf<'TransferContract'>()
+  expectTypeOf(owner_address).toEqualTypeOf<string>()
+  expectTypeOf(to_address).toEqualTypeOf<string>()
+  expectTypeOf(amount).toEqualTypeOf<number | string>()
+  expect(owner_address).toBe(addressToHex(owner))
+  expect(to_address).toBe(addressToHex(owner))
+  expect(amount).toBe(1000000)
+  expectTypeOf(tx.raw_data.expiration).toEqualTypeOf<
+    number | string | undefined
+  >()
+})
+
+test('validation errors carry their class and the parameter they refer to', async () => {
+  const { transport } = buildMock()
+  const client = createPublicClient({ transport })
+  const failure = (
+    parameters: Partial<Parameters<typeof buildTransaction>[1]>,
+  ) =>
+    buildTransaction(client, {
+      contract: freezeContract(),
+      blockHeader: goodHeader,
+      ...parameters,
+    }).catch((e) => e)
+
+  for (const [parameters, param, reason] of [
+    [{ feeLimit: 0n }, 'feeLimit', 'range'],
+    [{ feeLimit: -1n }, 'feeLimit', 'range'],
+    [{ feeLimit: 0 as never }, 'feeLimit', 'range'],
+    [{ feeLimit: '0' as never }, 'feeLimit', 'range'],
+    [{ feeLimit: 1.5 as never }, 'feeLimit', 'range'],
+    [{ feeLimit: {} as never }, 'feeLimit', 'type'],
+    [{ feeLimit: null as never }, 'feeLimit', 'type'],
+    [{ memo: 5 as never }, 'memo', 'type'],
+    [{ memo: '0x' }, 'memo', 'range'],
+    [{ memo: '0xabc' }, 'memo', 'format'],
+    // A string without the `0x` prefix is not read as hex, even when every
+    // character is a hex digit.
+    [{ memo: '2024' as never }, 'memo', 'format'],
+    [{ memo: 'cafe' as never }, 'memo', 'format'],
+    [{ memo: 'hello' as never }, 'memo', 'format'],
+    [{ memo: '' as never }, 'memo', 'format'],
+    [{ memo: '0X2024' as never }, 'memo', 'format'],
+    [
+      { blockHeader: { ...goodHeader, ref_block_bytes: '123' } },
+      'blockHeader.ref_block_bytes',
+      'format',
+    ],
+    [
+      { blockHeader: { ...goodHeader, ref_block_bytes: 5 as never } },
+      'blockHeader.ref_block_bytes',
+      'type',
+    ],
+    [
+      { blockHeader: { ...goodHeader, ref_block_hash: '01020304' } },
+      'blockHeader.ref_block_hash',
+      'format',
+    ],
+    [
+      { blockHeader: { ...goodHeader, ref_block_hash: 5 as never } },
+      'blockHeader.ref_block_hash',
+      'type',
+    ],
+    [
+      { blockHeader: { ...goodHeader, timestamp: 0 } },
+      'blockHeader.timestamp',
+      'range',
+    ],
+    [
+      { blockHeader: { ...goodHeader, expiration: 0 } },
+      'blockHeader.expiration',
+      'range',
+    ],
+  ] as const) {
+    const err = await failure(parameters)
+    expect(err).toBeInstanceOf(InvalidParameterError)
+    expect(err).toMatchObject({ name: 'InvalidParameterError', param, reason })
+  }
+
+  const badPermissionId = await failure({ permissionId: -1 })
+  expect(badPermissionId).toBeInstanceOf(PermissionError)
+  expect(badPermissionId).toMatchObject({
+    name: 'PermissionError',
+    permissionId: -1,
+  })
+})
+
+test('an incomplete reference block is an InvalidBlockHeaderError, named by the error union', async () => {
+  // A block whose header omits the timestamp (decoded as 0) cannot supply
+  // the TaPoS and timing fields.
+  const block = rpc<{ block_header: { raw_data: { timestamp?: number } } }>(
+    'getnowblock.fixed',
+  )
+  const { timestamp: _, ...rawData } = block.block_header.raw_data
+  const { transport } = createMockTransport({
+    responses: {
+      getnowblock: {
+        response: { ...block, block_header: { raw_data: rawData } },
+      },
+    },
+  })
+  const client = createPublicClient({ transport })
+
+  const error = await buildTransaction(client, {
+    contract: freezeContract(),
+  }).catch((e) => e)
+  expect(error).toBeInstanceOf(InvalidBlockHeaderError)
+  expect(error.name).toBe('InvalidBlockHeaderError')
+
+  expectTypeOf<'InvalidBlockHeaderError'>().toExtend<
+    BuildTransactionErrorType['name']
+  >()
 })

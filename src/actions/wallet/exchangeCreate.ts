@@ -1,4 +1,4 @@
-import type { AccountKey, TronAccount } from '../../accounts/types.js'
+import type { TronAccount } from '../../accounts/types.js'
 import type { Client } from '../../clients/createClient.js'
 import {
   AccountNotFoundError,
@@ -9,6 +9,7 @@ import {
   type ParseAccountErrorType,
   parseAccount,
 } from '../../types/account.js'
+import type { Address } from '../../types/address.js'
 import {
   type AddressToHexErrorType,
   addressToHex,
@@ -22,8 +23,8 @@ import {
   ContractType,
   contractTypeUrlPrefix,
 } from '../../utils/transaction/registry.js'
-import type { RawContract } from '../../utils/transaction/serializeRawData.js'
-import type { ExchangeCreateContract } from '../../utils/transaction/types.js'
+import type { RawContractInput } from '../../utils/transaction/serializeRawData.js'
+import type { ExchangeCreateContractInput } from '../../utils/transaction/types.js'
 import {
   type BuildAndBroadcastErrorType,
   type BuildAndBroadcastReturnType,
@@ -38,8 +39,12 @@ import {
 } from './utils/buildTransaction.js'
 
 export type ExchangeCreateParameters = {
-  /** The signing (creator) account (falls back to `client.account`). */
-  account?: TronAccount | AccountKey | undefined
+  /**
+   * The owner (creator) account (falls back to `client.account`). Signing needs
+   * a local account; the `build*` form only reads its address, so an
+   * address string works there.
+   */
+  account?: TronAccount | Address | undefined
   /**
    * First token id (`first_token_id`) — TRC10 id like `'1000001'`, or `'_'`
    * for TRX. Dual-form ("flex"): plain text is UTF-8 encoded; a
@@ -69,7 +74,7 @@ export type ExchangeCreateParameters = {
    */
   expirationMs?: bigint | number | undefined
   /**
-   * Optional memo written to `raw_data.data` (hex or raw bytes). Enters the
+   * Optional memo written to `raw_data.data` (`0x` hex or bytes). Enters the
    * signed bytes; the chain charges a memo fee (`getMemoFee`, 1 TRX on
    * mainnet and Nile) on top of the transaction's normal costs.
    */
@@ -103,7 +108,7 @@ export type BuildExchangeCreateErrorType =
 function assemble(
   client: Client,
   parameters: ExchangeCreateParameters,
-): { account: TronAccount; contract: RawContract } {
+): { account: TronAccount; contract: RawContractInput } {
   const { firstTokenId, firstTokenBalance, secondTokenId, secondTokenBalance } =
     parameters
 
@@ -112,7 +117,7 @@ function assemble(
   if (!source) throw new AccountNotFoundError()
   const account = parseAccount(source)
 
-  const value: ExchangeCreateContract = {
+  const value: ExchangeCreateContractInput = {
     owner_address: addressToHex(account.address),
     first_token_id: flexToHex(firstTokenId),
     first_token_balance: firstTokenBalance,
@@ -120,7 +125,7 @@ function assemble(
     second_token_balance: secondTokenBalance,
   }
 
-  const contract: RawContract = {
+  const contract: RawContractInput = {
     type: ContractType.ExchangeCreateContract,
     parameter: {
       type_url: `${contractTypeUrlPrefix}ExchangeCreateContract`,

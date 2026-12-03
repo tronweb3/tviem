@@ -8,11 +8,15 @@ import {
   type ContractFunctionRevertedErrorType,
 } from '../../errors/rpc.js'
 import type { ErrorType } from '../../errors/utils.js'
-import type { Address, AddressInput } from '../../types/address.js'
+import {
+  type ParseAccountErrorType,
+  parseAccount,
+} from '../../types/account.js'
+import type { Address } from '../../types/address.js'
 import type {
+  ContractFunctionArgs,
   ContractFunctionName,
-  TronContractFunctionArgs,
-  TronContractFunctionReturnType,
+  ContractFunctionReturnType,
 } from '../../types/contract.js'
 import type { IsUnion } from '../../types/utils.js'
 import type { DecodeAbiParametersErrorType } from '../../utils/abi/decodeAbiParameters.js'
@@ -38,11 +42,11 @@ export type ReadContractParameters<
     abi,
     'pure' | 'view'
   > = ContractFunctionName<abi, 'pure' | 'view'>,
-  args extends TronContractFunctionArgs<
+  args extends ContractFunctionArgs<
     abi,
     'pure' | 'view',
     functionName
-  > = TronContractFunctionArgs<abi, 'pure' | 'view', functionName>,
+  > = ContractFunctionArgs<abi, 'pure' | 'view', functionName>,
   ///
   allFunctionNames = ContractFunctionName<abi, 'pure' | 'view'>,
   abiFunction extends AbiFunction = abi extends Abi
@@ -64,7 +68,7 @@ export type ReadContractParameters<
     | (functionName extends allFunctionNames ? functionName : never) // infer value
   /**
    * The caller the call runs as — sent as `owner_address`. Accepts an account
-   * or any TRON address form; falls back to the Client's `account`. With
+   * or a Base58Check address; falls back to the Client's `account`. With
    * neither, an {@link AccountNotFoundError} is thrown.
    *
    * A `view` function can branch on `msg.sender` (allowances, per-caller
@@ -74,7 +78,7 @@ export type ReadContractParameters<
    * java-tron requires `owner_address` on `triggerconstantcontract`, so there
    * is no anonymous form to fall back to either.
    */
-  account?: TronAccount | AddressInput | undefined
+  account?: TronAccount | Address | undefined
   /**
    * Run the constant call against solidified state on the SolidityNode
    * instead of the FullNode's latest state. Solidified state trails the chain
@@ -102,15 +106,16 @@ export type ReadContractReturnType<
     abi,
     'pure' | 'view'
   > = ContractFunctionName<abi, 'pure' | 'view'>,
-  args extends TronContractFunctionArgs<
+  args extends ContractFunctionArgs<
     abi,
     'pure' | 'view',
     functionName
-  > = TronContractFunctionArgs<abi, 'pure' | 'view', functionName>,
-> = TronContractFunctionReturnType<abi, 'pure' | 'view', functionName, args>
+  > = ContractFunctionArgs<abi, 'pure' | 'view', functionName>,
+> = ContractFunctionReturnType<abi, 'pure' | 'view', functionName, args>
 
 export type ReadContractErrorType =
   | AccountNotFoundErrorType
+  | ParseAccountErrorType
   | ContractFunctionRevertedErrorType
   | DecodeAbiParametersErrorType
   | DecodeFunctionResultErrorType
@@ -134,8 +139,8 @@ type TriggerConstantContractResponse = {
  * The calldata is built locally with {@link encodeFunctionData} and sent as the
  * bare `data` field (no `0x`). If the node reports the call reverted
  * (`result.result === false`), the revert payload in `constant_result[0]` is
- * decoded: `Error(string)` → a human-readable reason, `Panic(uint256)` → a
- * panic code — both surfaced as a {@link ContractFunctionRevertedError}.
+ * decoded against `Error(string)`, `Panic(uint256)` and the `error` items of
+ * `abi`, and thrown as a {@link ContractFunctionRevertedError}.
  * Otherwise `constant_result[0]` is ABI-decoded against the function outputs.
  *
  * The caller (`account`, else the Client's hoisted account) is required — see
@@ -153,11 +158,11 @@ type TriggerConstantContractResponse = {
 export async function readContract<
   const abi extends Abi | readonly unknown[],
   functionName extends ContractFunctionName<abi, 'pure' | 'view'>,
-  const args extends TronContractFunctionArgs<
+  const args extends ContractFunctionArgs<
     abi,
     'pure' | 'view',
     functionName
-  > = TronContractFunctionArgs<abi, 'pure' | 'view', functionName>,
+  > = ContractFunctionArgs<abi, 'pure' | 'view', functionName>,
 >(
   client: Client,
   parameters: ReadContractParameters<abi, functionName, args>,
@@ -175,7 +180,7 @@ export async function readContract<
   // the result of a `view` can depend on who asks.
   const source = caller ?? client.account
   if (!source) throw new AccountNotFoundError()
-  const owner = typeof source === 'string' ? source : source.address
+  const owner = parseAccount(source).address
 
   const data = encodeFunctionData({ abi, functionName, args })
 
@@ -198,6 +203,7 @@ export async function readContract<
   // for nodes and mocks that do emit it.
   if (response?.result?.message || response?.result?.result === false)
     throw decodeRevert(response.constant_result?.[0], response.result.message, {
+      abi: abi as Abi,
       functionName,
     })
 
