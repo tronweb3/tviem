@@ -1,4 +1,4 @@
-import type { AccountKey, TronAccount } from '../../accounts/types.js'
+import type { TronAccount } from '../../accounts/types.js'
 import type { Client } from '../../clients/createClient.js'
 import {
   AccountNotFoundError,
@@ -9,17 +9,21 @@ import {
   type ParseAccountErrorType,
   parseAccount,
 } from '../../types/account.js'
+import type { Address } from '../../types/address.js'
 import {
   type AddressToHexErrorType,
   addressToHex,
 } from '../../utils/address/addressToHex.js'
-import { int64InputToBigInt } from '../../utils/transaction/int64.js'
+import {
+  type Int64InputToBigIntErrorType,
+  int64InputToBigInt,
+} from '../../utils/transaction/int64.js'
 import {
   ContractType,
   contractTypeUrlPrefix,
 } from '../../utils/transaction/registry.js'
-import type { RawContract } from '../../utils/transaction/serializeRawData.js'
-import type { ProposalDeleteContract } from '../../utils/transaction/types.js'
+import type { RawContractInput } from '../../utils/transaction/serializeRawData.js'
+import type { ProposalDeleteContractInput } from '../../utils/transaction/types.js'
 import {
   type BuildAndBroadcastErrorType,
   type BuildAndBroadcastReturnType,
@@ -34,8 +38,12 @@ import {
 } from './utils/buildTransaction.js'
 
 export type DeleteProposalParameters = {
-  /** The signing (proposer) account (falls back to `client.account`). */
-  account?: TronAccount | AccountKey | undefined
+  /**
+   * The owner (proposer) account (falls back to `client.account`). Signing needs
+   * a local account; the `build*` form only reads its address, so an
+   * address string works there.
+   */
+  account?: TronAccount | Address | undefined
   /** Id of the proposal to delete. */
   proposalId: bigint | number
   /**
@@ -51,7 +59,7 @@ export type DeleteProposalParameters = {
    */
   expirationMs?: bigint | number | undefined
   /**
-   * Optional memo written to `raw_data.data` (hex or raw bytes). Enters the
+   * Optional memo written to `raw_data.data` (`0x` hex or bytes). Enters the
    * signed bytes; the chain charges a memo fee (`getMemoFee`, 1 TRX on
    * mainnet and Nile) on top of the transaction's normal costs.
    */
@@ -62,6 +70,7 @@ export type DeleteProposalReturnType = BuildAndBroadcastReturnType
 export type DeleteProposalErrorType =
   | AccountNotFoundErrorType
   | BuildAndBroadcastErrorType
+  | Int64InputToBigIntErrorType
   | ParseAccountErrorType
   | AddressToHexErrorType
   | ErrorType
@@ -75,6 +84,7 @@ export type BuildDeleteProposalReturnType = BuildTransactionReturnType
 export type BuildDeleteProposalErrorType =
   | AccountNotFoundErrorType
   | BuildTransactionErrorType
+  | Int64InputToBigIntErrorType
   | ParseAccountErrorType
   | AddressToHexErrorType
   | ErrorType
@@ -83,7 +93,7 @@ export type BuildDeleteProposalErrorType =
 function assemble(
   client: Client,
   parameters: DeleteProposalParameters,
-): { account: TronAccount; contract: RawContract } {
+): { account: TronAccount; contract: RawContractInput } {
   const { proposalId } = parameters
 
   // Resolve the owner/signing account (per-call, else hoisted on the Client).
@@ -91,12 +101,12 @@ function assemble(
   if (!source) throw new AccountNotFoundError()
   const account = parseAccount(source)
 
-  const value: ProposalDeleteContract = {
+  const value: ProposalDeleteContractInput = {
     owner_address: addressToHex(account.address),
     proposal_id: int64InputToBigInt('proposalId', proposalId),
   }
 
-  const contract: RawContract = {
+  const contract: RawContractInput = {
     type: ContractType.ProposalDeleteContract,
     parameter: {
       type_url: `${contractTypeUrlPrefix}ProposalDeleteContract`,

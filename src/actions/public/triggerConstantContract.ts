@@ -17,11 +17,15 @@ import {
   type ContractFunctionRevertedErrorType,
 } from '../../errors/rpc.js'
 import type { ErrorType } from '../../errors/utils.js'
-import type { Address, AddressInput } from '../../types/address.js'
+import {
+  type ParseAccountErrorType,
+  parseAccount,
+} from '../../types/account.js'
+import type { Address } from '../../types/address.js'
 import type {
+  ContractFunctionArgs,
   ContractFunctionName,
-  TronContractFunctionArgs,
-  TronContractFunctionReturnType,
+  ContractFunctionReturnType,
 } from '../../types/contract.js'
 import type { IsUnion } from '../../types/utils.js'
 import type { DecodeAbiParametersErrorType } from '../../utils/abi/decodeAbiParameters.js'
@@ -44,11 +48,11 @@ import { decodeRevert } from '../utils/decodeRevert.js'
 export type TriggerConstantContractParameters<
   abi extends Abi | readonly unknown[] = Abi,
   functionName extends ContractFunctionName<abi> = ContractFunctionName<abi>,
-  args extends TronContractFunctionArgs<
+  args extends ContractFunctionArgs<
     abi,
     AbiStateMutability,
     functionName
-  > = TronContractFunctionArgs<abi, AbiStateMutability, functionName>,
+  > = ContractFunctionArgs<abi, AbiStateMutability, functionName>,
   ///
   allFunctionNames = ContractFunctionName<abi>,
   abiFunction extends AbiFunction = abi extends Abi
@@ -70,7 +74,7 @@ export type TriggerConstantContractParameters<
     | (functionName extends allFunctionNames ? functionName : never) // infer value
   /**
    * The caller the simulated call runs as — sent as `owner_address`. Accepts an
-   * account or any TRON address form; falls back to the Client's `account`.
+   * account or a Base58Check address; falls back to the Client's `account`.
    * With neither, an {@link AccountNotFoundError} is thrown.
    *
    * The simulation executes against real chain state, so the caller decides the
@@ -80,7 +84,7 @@ export type TriggerConstantContractParameters<
    * java-tron requires `owner_address` on `triggerconstantcontract`, so there
    * is no anonymous form to fall back to either.
    */
-  account?: TronAccount | AddressInput | undefined
+  account?: TronAccount | Address | undefined
   /** TRX value (in SUN) attached to the simulated call. */
   callValue?: bigint | undefined
   /** TRC10 amount attached to the simulated call (`call_token_value`). */
@@ -111,14 +115,14 @@ export type TriggerConstantContractParameters<
 export type TriggerConstantContractReturnType<
   abi extends Abi | readonly unknown[] = Abi,
   functionName extends ContractFunctionName<abi> = ContractFunctionName<abi>,
-  args extends TronContractFunctionArgs<
+  args extends ContractFunctionArgs<
     abi,
     AbiStateMutability,
     functionName
-  > = TronContractFunctionArgs<abi, AbiStateMutability, functionName>,
+  > = ContractFunctionArgs<abi, AbiStateMutability, functionName>,
 > = {
   /** ABI-decoded return value (`undefined` when the function has no outputs). */
-  result: TronContractFunctionReturnType<
+  result: ContractFunctionReturnType<
     abi,
     AbiStateMutability,
     functionName,
@@ -130,6 +134,7 @@ export type TriggerConstantContractReturnType<
 
 export type TriggerConstantContractErrorType =
   | AccountNotFoundErrorType
+  | ParseAccountErrorType
   | ContractFunctionRevertedErrorType
   | DecodeAbiParametersErrorType
   | DecodeFunctionResultErrorType
@@ -157,8 +162,8 @@ type TriggerConstantContractResponse = {
  * The calldata is built locally with {@link encodeFunctionData} and sent as the
  * bare `data` field (no `0x`). If the node reports the call reverted
  * (`result.result === false`), the revert payload in `constant_result[0]` is
- * decoded (`Error(string)` / `Panic(uint256)`) and thrown as a
- * `ContractFunctionRevertedError`; otherwise `constant_result[0]` is
+ * decoded (`Error(string)`, `Panic(uint256)`, the `error` items of `abi`) and
+ * thrown as a `ContractFunctionRevertedError`; otherwise `constant_result[0]` is
  * ABI-decoded against the function outputs.
  *
  * This never affects what is signed or broadcast — it is a read-only
@@ -179,11 +184,11 @@ type TriggerConstantContractResponse = {
 export async function triggerConstantContract<
   const abi extends Abi | readonly unknown[],
   functionName extends ContractFunctionName<abi>,
-  const args extends TronContractFunctionArgs<
+  const args extends ContractFunctionArgs<
     abi,
     AbiStateMutability,
     functionName
-  > = TronContractFunctionArgs<abi, AbiStateMutability, functionName>,
+  > = ContractFunctionArgs<abi, AbiStateMutability, functionName>,
 >(
   client: Client,
   parameters: TriggerConstantContractParameters<abi, functionName, args>,
@@ -219,7 +224,7 @@ export async function triggerConstantContract<
   // the simulation's outcome depends on who runs it.
   const source = caller ?? client.account
   if (!source) throw new AccountNotFoundError()
-  const owner = typeof source === 'string' ? source : source.address
+  const owner = parseAccount(source).address
 
   const data = encodeFunctionData({ abi, functionName, args })
 
@@ -244,6 +249,7 @@ export async function triggerConstantContract<
   // against a real node.
   if (response?.result?.message || response?.result?.result === false)
     throw decodeRevert(response.constant_result?.[0], response.result.message, {
+      abi: abi as Abi,
       functionName,
     })
 

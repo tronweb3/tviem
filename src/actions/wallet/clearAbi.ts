@@ -1,4 +1,4 @@
-import type { AccountKey, TronAccount } from '../../accounts/types.js'
+import type { TronAccount } from '../../accounts/types.js'
 import type { Client } from '../../clients/createClient.js'
 import {
   AccountNotFoundError,
@@ -18,8 +18,8 @@ import {
   ContractType,
   contractTypeUrlPrefix,
 } from '../../utils/transaction/registry.js'
-import type { RawContract } from '../../utils/transaction/serializeRawData.js'
-import type { ClearABIContract } from '../../utils/transaction/types.js'
+import type { RawContractInput } from '../../utils/transaction/serializeRawData.js'
+import type { ClearABIContractInput } from '../../utils/transaction/types.js'
 import {
   type BuildAndBroadcastErrorType,
   type BuildAndBroadcastReturnType,
@@ -34,8 +34,12 @@ import {
 } from './utils/buildTransaction.js'
 
 export type ClearAbiParameters = {
-  /** The signing (deployer/owner) account (falls back to `client.account`). */
-  account?: TronAccount | AccountKey | undefined
+  /**
+   * The owner (deployer/owner) account (falls back to `client.account`). Signing needs
+   * a local account; the `build*` form only reads its address, so an
+   * address string works there.
+   */
+  account?: TronAccount | Address | undefined
   /** Contract whose ABI is being cleared. */
   contractAddress: Address
   /**
@@ -51,7 +55,7 @@ export type ClearAbiParameters = {
    */
   expirationMs?: bigint | number | undefined
   /**
-   * Optional memo written to `raw_data.data` (hex or raw bytes). Enters the
+   * Optional memo written to `raw_data.data` (`0x` hex or bytes). Enters the
    * signed bytes; the chain charges a memo fee (`getMemoFee`, 1 TRX on
    * mainnet and Nile) on top of the transaction's normal costs.
    */
@@ -83,7 +87,7 @@ export type BuildClearAbiErrorType =
 function assemble(
   client: Client,
   parameters: ClearAbiParameters,
-): { account: TronAccount; contract: RawContract } {
+): { account: TronAccount; contract: RawContractInput } {
   const { contractAddress } = parameters
 
   // Resolve the owner/signing account (per-call, else hoisted on the Client).
@@ -91,12 +95,12 @@ function assemble(
   if (!source) throw new AccountNotFoundError()
   const account = parseAccount(source)
 
-  const value: ClearABIContract = {
+  const value: ClearABIContractInput = {
     owner_address: addressToHex(account.address),
     contract_address: addressToHex(contractAddress),
   }
 
-  const contract: RawContract = {
+  const contract: RawContractInput = {
     type: ContractType.ClearABIContract,
     parameter: {
       type_url: `${contractTypeUrlPrefix}ClearABIContract`,

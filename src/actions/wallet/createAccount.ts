@@ -1,4 +1,4 @@
-import type { AccountKey, TronAccount } from '../../accounts/types.js'
+import type { TronAccount } from '../../accounts/types.js'
 import type { Client } from '../../clients/createClient.js'
 import {
   AccountNotFoundError,
@@ -18,8 +18,8 @@ import {
   ContractType,
   contractTypeUrlPrefix,
 } from '../../utils/transaction/registry.js'
-import type { RawContract } from '../../utils/transaction/serializeRawData.js'
-import type { AccountCreateContract } from '../../utils/transaction/types.js'
+import type { RawContractInput } from '../../utils/transaction/serializeRawData.js'
+import type { AccountCreateContractInput } from '../../utils/transaction/types.js'
 import {
   type BuildAndBroadcastErrorType,
   type BuildAndBroadcastReturnType,
@@ -34,8 +34,12 @@ import {
 } from './utils/buildTransaction.js'
 
 export type CreateAccountParameters = {
-  /** The signing (creator/payer) account (falls back to `client.account`). */
-  account?: TronAccount | AccountKey | undefined
+  /**
+   * The owner (creator/payer) account (falls back to `client.account`). Signing needs
+   * a local account; the `build*` form only reads its address, so an
+   * address string works there.
+   */
+  account?: TronAccount | Address | undefined
   /** Address of the account to create. */
   accountAddress: Address
   /**
@@ -51,7 +55,7 @@ export type CreateAccountParameters = {
    */
   expirationMs?: bigint | number | undefined
   /**
-   * Optional memo written to `raw_data.data` (hex or raw bytes). Enters the
+   * Optional memo written to `raw_data.data` (`0x` hex or bytes). Enters the
    * signed bytes; the chain charges a memo fee (`getMemoFee`, 1 TRX on
    * mainnet and Nile) on top of the transaction's normal costs.
    */
@@ -83,7 +87,7 @@ export type BuildCreateAccountErrorType =
 function assemble(
   client: Client,
   parameters: CreateAccountParameters,
-): { account: TronAccount; contract: RawContract } {
+): { account: TronAccount; contract: RawContractInput } {
   const { accountAddress } = parameters
 
   // Resolve the owner/signing account (per-call, else hoisted on the Client).
@@ -91,12 +95,12 @@ function assemble(
   if (!source) throw new AccountNotFoundError()
   const account = parseAccount(source)
 
-  const value: AccountCreateContract = {
+  const value: AccountCreateContractInput = {
     owner_address: addressToHex(account.address),
     account_address: addressToHex(accountAddress),
   }
 
-  const contract: RawContract = {
+  const contract: RawContractInput = {
     type: ContractType.AccountCreateContract,
     parameter: {
       type_url: `${contractTypeUrlPrefix}AccountCreateContract`,

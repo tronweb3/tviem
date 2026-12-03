@@ -10,6 +10,10 @@ import { describe, expect, test } from 'vitest'
 import { generateMnemonic } from '../../src/accounts/generateMnemonic.js'
 import { hdKeyToAccount } from '../../src/accounts/hdKeyToAccount.js'
 import { mnemonicToAccount } from '../../src/accounts/mnemonicToAccount.js'
+import {
+  InvalidParameterError,
+  MissingFieldError,
+} from '../../src/errors/parameter.js'
 import { verifyMessage } from '../../src/utils/signature/verifyMessage.js'
 import { verifyTypedData } from '../../src/utils/signature/verifyTypedData.js'
 
@@ -79,6 +83,65 @@ describe('mnemonicToAccount', () => {
     expect(account.address).not.toBe(V.default.address)
   })
 
+  test.each([
+    ['null', null],
+    ['0', 0],
+    ['false', false],
+    ['an object', {}],
+    ['an array', []],
+  ])('throws on a passphrase that is not a string (%s)', (_, passphrase) => {
+    expect(() =>
+      mnemonicToAccount(mnemonic, {
+        passphrase: passphrase as unknown as string,
+      }),
+    ).toThrow(/Invalid passphrase/)
+  })
+
+  test('an empty-string passphrase is the default wallet', () => {
+    expect(mnemonicToAccount(mnemonic, { passphrase: '' }).address).toBe(
+      V.default.address,
+    )
+    expect(mnemonicToAccount(mnemonic, { passphrase: undefined }).address).toBe(
+      V.default.address,
+    )
+  })
+
+  test('the passphrase itself is not normalized', () => {
+    const base = mnemonicToAccount(mnemonic, { passphrase: 'abc' }).address
+    expect(mnemonicToAccount(mnemonic, { passphrase: 'ABC' }).address).not.toBe(
+      base,
+    )
+    expect(
+      mnemonicToAccount(mnemonic, { passphrase: ' abc ' }).address,
+    ).not.toBe(base)
+  })
+
+  test.each([
+    [
+      'first letters upper-cased',
+      (m: string) => m.replace(/\b\w/g, (c) => c.toUpperCase()),
+    ],
+    ['all upper-case', (m: string) => m.toUpperCase()],
+    ['double spaces', (m: string) => m.split(' ').join('  ')],
+    ['tabs and newlines', (m: string) => m.split(' ').join('\t\n')],
+    ['leading and trailing whitespace', (m: string) => `  ${m} \n`],
+  ])('normalizes a phrase with %s to the canonical wallet', (_, mutate) => {
+    const variant = mutate(mnemonic)
+    expect(variant).not.toBe(mnemonic)
+    const account = mnemonicToAccount(variant)
+    expect(account.address).toBe(V.default.address)
+    expect(mnemonicToAccount(variant, { addressIndex: 1 }).address).toBe(
+      V.addressIndex1,
+    )
+  })
+
+  test('throws on a mnemonic that is not a string', () => {
+    for (const value of [null, undefined, 42, {}, []])
+      expect(() => mnemonicToAccount(value as unknown as string)).toThrow(
+        /Invalid mnemonic/,
+      )
+  })
+
   test('throws on an invalid mnemonic', () => {
     expect(() => mnemonicToAccount('not a valid mnemonic phrase')).toThrow()
     // A valid-looking phrase with a bad checksum is also rejected.
@@ -89,6 +152,73 @@ describe('mnemonicToAccount', () => {
     ).toThrow()
   })
 
+  test('the validation errors are InvalidParameterErrors naming the parameter', () => {
+    const thrownBy = (fn: () => unknown): unknown => {
+      try {
+        fn()
+      } catch (error) {
+        return error
+      }
+      throw new Error('expected a throw')
+    }
+
+    const passphrase = thrownBy(() =>
+      mnemonicToAccount(mnemonic, { passphrase: 0 as unknown as string }),
+    )
+    expect(passphrase).toBeInstanceOf(InvalidParameterError)
+    expect(passphrase).toMatchObject({
+      name: 'InvalidParameterError',
+      param: 'passphrase',
+      reason: 'type',
+      shortMessage:
+        'Invalid passphrase: expected a string or undefined, got number.',
+    })
+
+    const notAString = thrownBy(() =>
+      mnemonicToAccount(null as unknown as string),
+    )
+    expect(notAString).toBeInstanceOf(InvalidParameterError)
+    expect(notAString).toMatchObject({
+      name: 'InvalidParameterError',
+      param: 'mnemonic',
+      reason: 'type',
+      shortMessage: 'Invalid mnemonic: expected a string, got null.',
+    })
+
+    const notAPhrase = thrownBy(() =>
+      mnemonicToAccount('not a valid mnemonic phrase'),
+    )
+    expect(notAPhrase).toBeInstanceOf(InvalidParameterError)
+    expect(notAPhrase).toMatchObject({
+      name: 'InvalidParameterError',
+      param: 'mnemonic',
+      reason: 'format',
+      shortMessage:
+        'Invalid mnemonic: the phrase is not a valid BIP-39 English mnemonic.',
+    })
+  })
+
+  test('hdKeyToAccount throws a MissingFieldError when the derived node has no private key', () => {
+    const master = HDKey.fromMasterSeed(mnemonicToSeedSync(mnemonic))
+    // A node whose derivation yields a public-only node.
+    const publicOnly = {
+      derive: (path: string) => master.derive(path).wipePrivateData(),
+    } as unknown as HDKey
+    let caught: unknown
+    try {
+      hdKeyToAccount(publicOnly)
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(MissingFieldError)
+    expect(caught).toMatchObject({
+      name: 'MissingFieldError',
+      field: 'privateKey',
+      shortMessage:
+        'The derived HD node has no private key (a public-only node cannot sign).',
+    })
+  })
+
   test('getHdKey exposes the derived node', () => {
     const account = mnemonicToAccount(mnemonic)
     const hdKey = account.getHdKey()
@@ -97,13 +227,13 @@ describe('mnemonicToAccount', () => {
     expect(hdKey.publicExtendedKey.startsWith('xpub')).toBe(true)
   })
 
-  test('the derived account can sign messages and typed data', () => {
+  test('the derived account can sign messages and typed data', async () => {
     const account = mnemonicToAccount(mnemonic)
-    const signature = account.signMessage({ message: 'gm from HD' })
+    const signature = await account.signMessage({ message: 'gm from HD' })
     expect(
       verifyMessage({
         message: 'gm from HD',
-        signature: signature.serialized,
+        signature,
         address: account.address,
       }),
     ).toBe(true)
@@ -114,11 +244,11 @@ describe('mnemonicToAccount', () => {
       primaryType: 'Msg',
       message: { text: 'hi' },
     } as const
-    const tdSig = account.signTypedData(typedData)
+    const tdSig = await account.signTypedData(typedData)
     expect(
       verifyTypedData({
         ...typedData,
-        signature: tdSig.serialized,
+        signature: tdSig,
         address: account.address,
       }),
     ).toBe(true)
@@ -153,5 +283,35 @@ describe('hdKeyToAccount / generateMnemonic', () => {
     expect(account.source).toBe('hd')
     // 24-word phrase (256-bit entropy).
     expect(generateMnemonic(256).split(' ')).toHaveLength(24)
+  })
+})
+
+describe('sync compatibility (signer surface typed MaybePromise)', () => {
+  // HD accounts are key-backed: typed `MaybePromise<Hex>`, but they
+  // still resolve synchronously, and awaiting yields the identical value.
+  const isThenable = (value: unknown) =>
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { then?: unknown }).then === 'function'
+
+  test('signMessage / signTypedData return synchronously; awaiting is identical', async () => {
+    const account = mnemonicToAccount(mnemonic)
+    const message = account.signMessage({ message: 'gm from HD' })
+    expect(isThenable(message)).toBe(false)
+    expect(await account.signMessage({ message: 'gm from HD' })).toEqual(
+      message,
+    )
+    expect(await message).toBe(message)
+
+    const typedData = {
+      domain: { name: 'Example', version: '1', chainId: 728126428n },
+      types: { Msg: [{ name: 'text', type: 'string' }] },
+      primaryType: 'Msg',
+      message: { text: 'hi' },
+    } as const
+    const typed = account.signTypedData(typedData)
+    expect(isThenable(typed)).toBe(false)
+    expect(await account.signTypedData(typedData)).toEqual(typed)
+    expect(await typed).toBe(typed)
   })
 })

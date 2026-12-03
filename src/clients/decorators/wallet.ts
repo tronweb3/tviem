@@ -1,5 +1,5 @@
 import type { Abi } from 'abitype'
-import type { AccountKey, TronAccount } from '../../accounts/types.js'
+import type { TronAccount } from '../../accounts/types.js'
 import {
   type AccountPermissionUpdateParameters,
   type AccountPermissionUpdateReturnType,
@@ -295,7 +295,11 @@ import {
   writeContract,
 } from '../../actions/wallet/writeContract.js'
 import { AccountNotFoundError } from '../../errors/rpc.js'
-import type { ContractFunctionName } from '../../types/contract.js'
+import type { Address } from '../../types/address.js'
+import type {
+  ContractFunctionArgs,
+  ContractFunctionName,
+} from '../../types/contract.js'
 import { getAction } from '../../utils/getAction.js'
 import type { Client } from '../createClient.js'
 
@@ -310,15 +314,25 @@ export type WalletActions = {
   writeContract: <
     const abi extends Abi | readonly unknown[],
     functionName extends ContractFunctionName<abi, 'nonpayable' | 'payable'>,
+    const args extends ContractFunctionArgs<
+      abi,
+      'nonpayable' | 'payable',
+      functionName
+    > = ContractFunctionArgs<abi, 'nonpayable' | 'payable', functionName>,
   >(
-    parameters: WriteContractParameters<abi, functionName>,
+    parameters: WriteContractParameters<abi, functionName, args>,
   ) => Promise<WriteContractReturnType>
   /** Builds an unsigned contract write in TronWeb JSON shape (no sign/broadcast). */
   buildWriteContract: <
     const abi extends Abi | readonly unknown[],
     functionName extends ContractFunctionName<abi, 'nonpayable' | 'payable'>,
+    const args extends ContractFunctionArgs<
+      abi,
+      'nonpayable' | 'payable',
+      functionName
+    > = ContractFunctionArgs<abi, 'nonpayable' | 'payable', functionName>,
   >(
-    parameters: BuildWriteContractParameters<abi, functionName>,
+    parameters: BuildWriteContractParameters<abi, functionName, args>,
   ) => Promise<BuildWriteContractReturnType>
   /** Deploys a smart contract (local build → sign → broadcast). */
   deployContract: <const abi extends Abi | readonly unknown[]>(
@@ -597,11 +611,11 @@ export type WalletActions = {
  * neither is present, and returns `args` with the resolved `account` injected.
  */
 function requireAccount<
-  parameters extends { account?: TronAccount | AccountKey | undefined },
+  parameters extends { account?: TronAccount | Address | undefined },
 >(
   client: Client,
   parameters: parameters,
-): parameters & { account: TronAccount | AccountKey } {
+): parameters & { account: TronAccount | Address } {
   const account = parameters.account ?? client.account
   if (!account) throw new AccountNotFoundError()
   return { ...parameters, account }
@@ -630,8 +644,13 @@ export function walletActions(client: Client): WalletActions {
     writeContract: async <
       const abi extends Abi | readonly unknown[],
       functionName extends ContractFunctionName<abi, 'nonpayable' | 'payable'>,
+      const args extends ContractFunctionArgs<
+        abi,
+        'nonpayable' | 'payable',
+        functionName
+      > = ContractFunctionArgs<abi, 'nonpayable' | 'payable', functionName>,
     >(
-      parameters: WriteContractParameters<abi, functionName>,
+      parameters: WriteContractParameters<abi, functionName, args>,
     ) =>
       getAction(
         client,
@@ -641,8 +660,13 @@ export function walletActions(client: Client): WalletActions {
     buildWriteContract: async <
       const abi extends Abi | readonly unknown[],
       functionName extends ContractFunctionName<abi, 'nonpayable' | 'payable'>,
+      const args extends ContractFunctionArgs<
+        abi,
+        'nonpayable' | 'payable',
+        functionName
+      > = ContractFunctionArgs<abi, 'nonpayable' | 'payable', functionName>,
     >(
-      parameters: BuildWriteContractParameters<abi, functionName>,
+      parameters: BuildWriteContractParameters<abi, functionName, args>,
     ) =>
       getAction(
         client,

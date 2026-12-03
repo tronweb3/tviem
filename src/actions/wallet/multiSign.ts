@@ -1,14 +1,13 @@
-import type {
-  AccountKey,
-  SignableTransaction,
-  TronAccount,
-} from '../../accounts/types.js'
+import type { SignableTransaction, TronAccount } from '../../accounts/types.js'
 import {
   type MultiSignTransactionErrorType,
   multiSignTransaction,
 } from '../../accounts/utils/multiSignTransaction.js'
 import type { Client } from '../../clients/createClient.js'
-import { BaseError, type BaseErrorType } from '../../errors/base.js'
+import {
+  InvalidParameterError,
+  type InvalidParameterErrorType,
+} from '../../errors/parameter.js'
 import {
   AccountNotFoundError,
   type AccountNotFoundErrorType,
@@ -18,7 +17,16 @@ import {
   type ParseAccountErrorType,
   parseAccount,
 } from '../../types/account.js'
+import type { Address } from '../../types/address.js'
 import type { Hex } from '../../types/misc.js'
+import {
+  type AssertSignedTransactionErrorType,
+  signWithCheck,
+} from '../utils/assertSignedTransaction.js'
+import {
+  type AssertSigningAccountErrorType,
+  assertSigningAccount,
+} from '../utils/assertSigningAccount.js'
 
 export type MultiSignParameters = {
   /** The transaction to co-sign — fresh or already carrying other signatures. */
@@ -28,10 +36,11 @@ export type MultiSignParameters = {
    * sign actions. Its own `multiSign` does the signing, so an HD or custom
    * (key-less) account co-signs without its key ever being extracted.
    */
-  account?: TronAccount | AccountKey | undefined
+  account?: TronAccount | Address | undefined
   /**
    * A signer's secp256k1 private key, `0x`-prefixed or bare hex — the raw-key
-   * calling convention, equivalent to passing the same string as `account`.
+   * calling convention, equivalent to passing `privateKeyToAccount(key)` as
+   * `account`.
    * Names the signer outright, so it takes precedence over a hoisted
    * `client.account`; passing it together with `account` throws.
    */
@@ -49,9 +58,11 @@ export type MultiSignReturnType = SignableTransaction
 
 export type MultiSignErrorType =
   | AccountNotFoundErrorType
+  | AssertSignedTransactionErrorType
+  | AssertSigningAccountErrorType
   | MultiSignTransactionErrorType
   | ParseAccountErrorType
-  | BaseErrorType
+  | InvalidParameterErrorType
   | ErrorType
 
 /**
@@ -84,8 +95,9 @@ export async function multiSign(
   if (privateKey !== undefined) {
     // Two named signers: signing with either would silently ignore the other.
     if (parameters.account !== undefined)
-      throw new BaseError(
+      throw new InvalidParameterError(
         'multiSign takes either `account` or `privateKey`, not both.',
+        { param: 'account', reason: 'conflict' },
       )
     return multiSignTransaction({ transaction, privateKey, permissionId })
   }
@@ -93,10 +105,15 @@ export async function multiSign(
   const source = parameters.account ?? client.account
   if (!source) throw new AccountNotFoundError()
   const account = parseAccount(source)
+  assertSigningAccount(account)
   // Optional on a custom account: a caller-supplied signer may not co-sign.
-  if (typeof account.multiSign !== 'function')
-    throw new BaseError(
+  const coSign = account.multiSign
+  if (typeof coSign !== 'function')
+    throw new InvalidParameterError(
       `The account (${account.address}) does not implement \`multiSign\`.`,
+      { param: 'account.multiSign', reason: 'type' },
     )
-  return account.multiSign(transaction, { permissionId })
+  return signWithCheck(transaction, (unsigned) =>
+    coSign.call(account, unsigned, { permissionId }),
+  )
 }

@@ -18,11 +18,14 @@ import {
   InvalidArrayError,
   type InvalidArrayErrorType,
 } from '../../errors/abi.js'
-import { BaseError, type BaseErrorType } from '../../errors/base.js'
 import {
   IntegerOutOfRangeError,
   type IntegerOutOfRangeErrorType,
 } from '../../errors/encoding.js'
+import {
+  InvalidParameterError,
+  type InvalidParameterErrorType,
+} from '../../errors/parameter.js'
 import type { ErrorType } from '../../errors/utils.js'
 import type { Address, AddressInput } from '../../types/address.js'
 import type { Hex } from '../../types/misc.js'
@@ -53,7 +56,8 @@ import { arrayRegex, bytesRegex, integerRegex } from '../regex.js'
  * - `trcToken` behaves exactly like `uint256` (bigint).
  * - all integer widths decode to bigint; encoding also accepts number.
  * - tuples map to objects when every component is named, otherwise to
- *   positional tuples.
+ *   positional tuples: `readonly` as an input (a mutable or a `readonly`
+ *   tuple is accepted), mutable as an output.
  */
 export type TronAbiParameterToPrimitiveType<
   param extends { type: string },
@@ -70,13 +74,9 @@ export type TronAbiParameterToPrimitiveType<
         components: infer components extends readonly { type: string }[]
       }
       ? _HasUnnamedComponent<components> extends true
-        ? {
-            -readonly [key in keyof components]: components[key] extends {
-              type: string
-            }
-              ? TronAbiParameterToPrimitiveType<components[key], kind>
-              : unknown
-          }
+        ? kind extends 'outputs'
+          ? _PositionalTuple<components, kind>
+          : Readonly<_PositionalTuple<components, kind>>
         : Prettify<{
             [component in components[number] as component extends {
               name: infer name extends string
@@ -103,6 +103,18 @@ export type TronAbiParameterToPrimitiveType<
                 ? bigint
                 : bigint | number
               : unknown
+
+/** The positional (mutable) tuple of a tuple's components. */
+type _PositionalTuple<
+  components extends readonly { type: string }[],
+  kind extends AbiParameterKind,
+> = {
+  -readonly [key in keyof components]: components[key] extends {
+    type: string
+  }
+    ? TronAbiParameterToPrimitiveType<components[key], kind>
+    : unknown
+}
 
 type _HasUnnamedComponent<components extends readonly { type: string }[]> =
   components extends readonly [
@@ -131,7 +143,7 @@ export type EncodeAbiParametersReturnType = Hex
 export type EncodeAbiParametersErrorType =
   | AbiEncodingArrayLengthMismatchErrorType
   | AssertHexBytesErrorType
-  | BaseErrorType
+  | InvalidParameterErrorType
   | AbiEncodingBytesSizeMismatchErrorType
   | AbiEncodingLengthMismatchErrorType
   | ToEvmErrorType
@@ -411,8 +423,9 @@ function encodeNumber(
   // fraction/NaN would otherwise escape as a raw RangeError. Pass a bigint for
   // values past 2^53.
   if (typeof value === 'number' && !Number.isSafeInteger(value))
-    throw new BaseError(
+    throw new InvalidParameterError(
       `Invalid ${type} value: ${value} is not a safe integer. Pass a bigint for values past 2^53.`,
+      { param: 'values', reason: 'range' },
     )
   const value_ = BigInt(value)
   const max = signed

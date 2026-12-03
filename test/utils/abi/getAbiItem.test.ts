@@ -1,15 +1,20 @@
-import type { Abi } from 'abitype'
-import { expect, test } from 'vitest'
+import type { Abi, AbiFunction, AbiParameter } from 'abitype'
+import { describe, expect, test } from 'vitest'
 
-import { AbiItemAmbiguityError } from '../../../src/errors/abi.js'
+import {
+  AbiFunctionNotFoundError,
+  AbiItemAmbiguityError,
+} from '../../../src/errors/abi.js'
 import { decodeFunctionResult } from '../../../src/utils/abi/decodeFunctionResult.js'
 import { encodeFunctionData } from '../../../src/utils/abi/encodeFunctionData.js'
+import { formatAbiItem } from '../../../src/utils/abi/formatAbiItem.js'
 import {
   getAbiItem,
   getAmbiguousTypes,
   isArgOfType,
 } from '../../../src/utils/abi/getAbiItem.js'
 import { prepareEncodeFunctionData } from '../../../src/utils/abi/prepareEncodeFunctionData.js'
+import { toFunctionSelector } from '../../../src/utils/hash/toFunctionSelector.js'
 
 const abi = [
   {
@@ -104,6 +109,24 @@ test('disambiguates overloads: bigint selects the uint256 overload', () => {
   ).toBe('uint256')
 })
 
+test('rejects a named overload when no candidate matches the arguments', () => {
+  for (const abi of [overloaded, [...overloaded].reverse()]) {
+    const args = [true]
+    const parameters = { abi, functionName: 'foo', args } as const
+    expect(getAbiItem({ abi, name: 'foo' })).toBeUndefined()
+    expect(getAbiItem({ abi, name: 'foo', args })).toBeUndefined()
+    expect(() => prepareEncodeFunctionData(parameters)).toThrowError(
+      AbiFunctionNotFoundError,
+    )
+    expect(() => encodeFunctionData(parameters)).toThrowError(
+      AbiFunctionNotFoundError,
+    )
+    expect(() =>
+      decodeFunctionResult({ ...parameters, data: '0x' }),
+    ).toThrowError(AbiFunctionNotFoundError)
+  }
+})
+
 test('disambiguates arity-only overloads by argument count', () => {
   const nft = [
     {
@@ -192,6 +215,294 @@ test('getAmbiguousTypes reports address/string only for address args', () => {
     getAmbiguousTypes(source, target, ['TMVQGm1qAQYVdetCeGRRkTWYYrLXuHK2HC']),
   ).toEqual(['address', 'string'])
   expect(getAmbiguousTypes(source, target, ['just a string'])).toBeUndefined()
+})
+
+describe('empty arrays cannot disambiguate overloads', () => {
+  const fn = (input: AbiParameter): AbiFunction => ({
+    type: 'function',
+    name: 'f',
+    inputs: [input],
+    outputs: [],
+    stateMutability: 'nonpayable',
+  })
+  const numeric = fn({ type: 'uint256[2][]' })
+  const textual = fn({ type: 'string[3][]' })
+  const args = [[]]
+
+  test('the reported call has two encodable selectors and throws in either ABI order', () => {
+    const numericData = encodeFunctionData({
+      abi: [numeric],
+      functionName: 'f',
+      args,
+    })
+    const textualData = encodeFunctionData({
+      abi: [textual],
+      functionName: 'f',
+      args,
+    })
+    expect(numericData.slice(0, 10)).toBe('0x047d9e3a')
+    expect(textualData.slice(0, 10)).toBe('0x5bd0c532')
+    expect(numericData.slice(10)).toBe(textualData.slice(10))
+
+    for (const abi of [
+      [numeric, textual],
+      [textual, numeric],
+    ]) {
+      expect(() => getAbiItem({ abi, name: 'f', args })).toThrowError(
+        AbiItemAmbiguityError,
+      )
+      expect(() =>
+        encodeFunctionData({ abi, functionName: 'f', args }),
+      ).toThrowError(AbiItemAmbiguityError)
+      expect(() =>
+        prepareEncodeFunctionData({ abi, functionName: 'f', args }),
+      ).toThrowError(AbiItemAmbiguityError)
+      expect(() =>
+        decodeFunctionResult({ abi, functionName: 'f', args, data: '0x' }),
+      ).toThrowError(AbiItemAmbiguityError)
+
+      for (const [item, data] of [
+        [numeric, numericData],
+        [textual, textualData],
+      ] as const) {
+        const selector = toFunctionSelector(item)
+        expect(getAbiItem({ abi, name: selector, args })).toBe(item)
+        expect(encodeFunctionData({ abi, functionName: selector, args })).toBe(
+          data,
+        )
+      }
+    }
+  })
+
+  test.each<{
+    source: AbiParameter
+    target: AbiParameter
+    arg: unknown
+  }>([
+    { source: { type: 'uint256[]' }, target: { type: 'string[]' }, arg: [] },
+    { source: { type: 'address[]' }, target: { type: 'string[]' }, arg: [] },
+    { source: { type: 'bytes[]' }, target: { type: 'bytes32[]' }, arg: [] },
+    {
+      source: { type: 'uint256[2][]' },
+      target: { type: 'string[3][]' },
+      arg: [],
+    },
+    {
+      source: { type: 'uint256[2][]' },
+      target: { type: 'string[2][]' },
+      arg: [],
+    },
+    {
+      source: { type: 'uint256[][]' },
+      target: { type: 'bool[][]' },
+      arg: [[]],
+    },
+    {
+      source: { type: 'uint256[][][]' },
+      target: { type: 'bool[][][]' },
+      arg: [[[]]],
+    },
+    {
+      source: { type: 'uint256[][2]' },
+      target: { type: 'bool[][2]' },
+      arg: [[], []],
+    },
+    {
+      source: { type: 'tuple[]', components: [{ type: 'uint256' }] },
+      target: {
+        type: 'tuple[]',
+        components: [{ type: 'string' }, { type: 'bool' }],
+      },
+      arg: [],
+    },
+    {
+      source: { type: 'tuple[]', components: [{ type: 'uint256' }] },
+      target: { type: 'string[3][]' },
+      arg: [],
+    },
+    {
+      source: {
+        type: 'tuple',
+        components: [{ name: 'xs', type: 'uint256[]' }],
+      },
+      target: { type: 'tuple', components: [{ name: 'xs', type: 'string[]' }] },
+      arg: { xs: [] },
+    },
+  ])('$source.type / $target.type with $arg', ({ source, target, arg }) => {
+    const items = [fn(source), fn(target)]
+    const args = [arg]
+    // Both candidates really encode the argument; ambiguity cannot depend
+    // on whether any scalar element exists to compare.
+    for (const item of items)
+      expect(() =>
+        encodeFunctionData({ abi: [item], functionName: 'f', args }),
+      ).not.toThrow()
+    for (const abi of [items, [...items].reverse()]) {
+      expect(() => getAbiItem({ abi, name: 'f', args })).toThrowError(
+        AbiItemAmbiguityError,
+      )
+      expect(
+        getAmbiguousTypes(abi[0]!.inputs, abi[1]!.inputs, args),
+      ).toBeDefined()
+    }
+  })
+
+  test('duplicate and canonically equivalent signatures remain selectable', () => {
+    for (const type of ['uint', 'int']) {
+      const alias = fn({ type: `${type}[][2][]` })
+      const explicit = fn({ type: `${type}256[][2][]` })
+      const expected = encodeFunctionData({
+        abi: [explicit],
+        functionName: 'f',
+        args,
+      })
+      for (const abi of [
+        [alias, explicit, explicit],
+        [explicit, alias, alias],
+      ]) {
+        expect(encodeFunctionData({ abi, functionName: 'f', args })).toBe(
+          expected,
+        )
+        expect(
+          getAmbiguousTypes(alias.inputs, explicit.inputs, args),
+        ).toBeUndefined()
+      }
+    }
+  })
+
+  test('nonempty elements and other arguments still select a unique overload', () => {
+    for (const abi of [
+      [numeric, textual],
+      [textual, numeric],
+    ]) {
+      expect(getAbiItem({ abi, name: 'f', args: [[[1n, 2n]]] })).toBe(numeric)
+      expect(getAbiItem({ abi, name: 'f', args: [[['a', 'b', 'c']]] })).toBe(
+        textual,
+      )
+    }
+    const one = { ...numeric, inputs: [...numeric.inputs, { type: 'bool' }] }
+    const two = { ...textual, inputs: [...textual.inputs, { type: 'uint256' }] }
+    for (const abi of [
+      [one, two],
+      [two, one],
+    ]) {
+      expect(getAbiItem({ abi, name: 'f', args: [[], true] })).toBe(one)
+      expect(getAbiItem({ abi, name: 'f', args: [[], 1n] })).toBe(two)
+    }
+  })
+})
+
+describe('object tuples with reordered components', () => {
+  const numericFirst = {
+    type: 'function',
+    name: 'f',
+    stateMutability: 'view',
+    inputs: [
+      {
+        type: 'tuple',
+        components: [
+          { name: 'a', type: 'uint256' },
+          { name: 'b', type: 'bool' },
+        ],
+      },
+    ],
+    outputs: [{ type: 'uint256' }],
+  } as const satisfies AbiFunction
+  const booleanFirst = {
+    ...numericFirst,
+    inputs: [
+      {
+        type: 'tuple',
+        components: [
+          { name: 'b', type: 'bool' },
+          { name: 'a', type: 'uint256' },
+        ],
+      },
+    ],
+    outputs: [{ type: 'bool' }],
+  } as const satisfies AbiFunction
+  const args = [{ a: 2n, b: true }]
+  const resultData = `0x${'0'.repeat(63)}1` as const
+  const orders: readonly Abi[] = [
+    [numericFirst, booleanFirst],
+    [booleanFirst, numericFirst],
+  ]
+
+  test('rejects both matching selectors throughout the call pipeline in either ABI order', () => {
+    // Object values are matched by name, so both layouts encode this value.
+    // Reading it positionally during ambiguity detection used to miss that
+    // they select different functions and encode the fields in reverse order.
+    const numericData = encodeFunctionData({
+      abi: [numericFirst],
+      functionName: 'f',
+      args,
+    })
+    const booleanData = encodeFunctionData({
+      abi: [booleanFirst],
+      functionName: 'f',
+      args,
+    })
+    expect(numericData.slice(0, 10)).toBe('0xc5cba275')
+    expect(booleanData.slice(0, 10)).toBe('0xdcab2784')
+    expect(numericData.slice(10)).not.toBe(booleanData.slice(10))
+
+    for (const abi of orders) {
+      expect(() => getAbiItem({ abi, name: 'f', args })).toThrowError(
+        AbiItemAmbiguityError,
+      )
+      expect(() =>
+        encodeFunctionData({ abi, functionName: 'f', args }),
+      ).toThrowError(AbiItemAmbiguityError)
+      expect(() =>
+        prepareEncodeFunctionData({ abi, functionName: 'f', args }),
+      ).toThrowError(AbiItemAmbiguityError)
+      expect(() =>
+        decodeFunctionResult({
+          abi,
+          functionName: 'f',
+          args,
+          data: resultData,
+        }),
+      ).toThrowError(AbiItemAmbiguityError)
+    }
+  })
+
+  test('an explicit selector preserves the chosen argument layout and return type', () => {
+    for (const abi of orders)
+      for (const [item, expectedResult] of [
+        [numericFirst, 1n],
+        [booleanFirst, true],
+      ] as const) {
+        const selector = toFunctionSelector(item)
+        expect(getAbiItem({ abi, name: selector, args })).toBe(item)
+        expect(encodeFunctionData({ abi, functionName: selector, args })).toBe(
+          encodeFunctionData({ abi: [item], functionName: 'f', args }),
+        )
+        expect(
+          prepareEncodeFunctionData({ abi, functionName: selector, args })
+            .functionName,
+        ).toBe(selector)
+        expect(
+          decodeFunctionResult({
+            abi,
+            functionName: selector,
+            args,
+            data: resultData,
+          }),
+        ).toBe(expectedResult)
+      }
+  })
+
+  test('positional tuples still select the unique matching layout', () => {
+    for (const abi of orders) {
+      expect(getAbiItem({ abi, name: 'f', args: [[2n, true]] })).toBe(
+        numericFirst,
+      )
+      expect(getAbiItem({ abi, name: 'f', args: [[true, 2n]] })).toBe(
+        booleanFirst,
+      )
+    }
+  })
 })
 
 // A primitive string must never "match" a tuple parameter: without the
@@ -286,15 +597,13 @@ const nullVsTupleAbi = [
 
 test('a null arg does not crash the tuple overload branch', () => {
   expect(isArgOfType(null, nullVsTupleAbi[1]!.inputs[0] as never)).toBe(false)
-  // null matches no overload, so getAbiItem falls back to the first candidate
-  // rather than throwing a raw TypeError from Object.values(null).
-  expect(() =>
+  expect(
     getAbiItem({
       abi: nullVsTupleAbi as unknown as Abi,
       name: 'foo',
       args: [null],
     }),
-  ).not.toThrow()
+  ).toBeUndefined()
 })
 
 // F-7D3: `trcToken` encodes to the same 32-byte word as `uint256`, so a
@@ -454,8 +763,8 @@ test('throws on an ambiguous bytes-width overload', () => {
       ['0xdead'],
     ),
   ).toBeUndefined()
-  // The rule is arg-dependent: the empty-array probe (no element to inspect)
-  // stays unambiguous, like address/string and the integer rule.
+  // An undefined scalar argument matches neither type. Empty arrays are
+  // handled as actual array values rather than probing an undefined scalar.
   expect(
     getAmbiguousTypes(
       [{ name: 'x', type: 'bytes20' }],
@@ -568,6 +877,86 @@ test('tuple overloads of different arity resolve by arity, in either ABI order',
       } as never),
     ).toBe(twoComponentCalldata)
   }
+})
+
+describe('array-form tuples with metadata', () => {
+  const fn = (...inputs: AbiParameter[]): AbiFunction => ({
+    type: 'function',
+    name: 'f',
+    inputs,
+    outputs: [],
+    stateMutability: 'nonpayable',
+  })
+  const numericTuple: AbiParameter = {
+    type: 'tuple',
+    components: [{ type: 'uint256' }],
+  }
+
+  test('metadata does not count as a component or satisfy a longer tuple', () => {
+    const arg = Object.assign([1n], { metadata: 2n })
+    expect(isArgOfType(arg, tupleArity1!.inputs[0] as never)).toBe(true)
+    expect(isArgOfType(arg, tupleArity2!.inputs[0] as never)).toBe(false)
+    expect(
+      isArgOfType(Object.assign([1n, 2n], { metadata: true }), numericTuple),
+    ).toBe(false)
+  })
+
+  test('both ABI orders reject an ambiguous call with metadata', () => {
+    const narrow = fn(numericTuple, { type: 'uint8' })
+    const wide = fn(numericTuple, { type: 'uint256' })
+    const args = [Object.assign([1n], { metadata: true }), 1n]
+    for (const item of [narrow, wide])
+      expect(encodeFunctionData({ abi: [item], functionName: 'f', args })).toBe(
+        encodeFunctionData({
+          abi: [item],
+          functionName: 'f',
+          args: [[1n], 1n],
+        }),
+      )
+    for (const abi of [
+      [narrow, wide],
+      [wide, narrow],
+    ]) {
+      expect(() => getAbiItem({ abi, name: 'f', args })).toThrowError(
+        AbiItemAmbiguityError,
+      )
+      expect(() =>
+        encodeFunctionData({ abi, functionName: 'f', args }),
+      ).toThrowError(AbiItemAmbiguityError)
+    }
+  })
+
+  test.each([
+    'tuple',
+    'tuple[]',
+    'nested tuple',
+  ])('metadata preserves unique overload resolution in a %s', (shape) => {
+    const wrap = (type: string): AbiParameter => {
+      const tuple: AbiParameter = { type: 'tuple', components: [{ type }] }
+      if (shape === 'tuple[]') return { ...tuple, type: 'tuple[]' }
+      if (shape === 'nested tuple')
+        return { type: 'tuple', components: [tuple] }
+      return tuple
+    }
+    const numeric = fn(wrap('uint256'))
+    const textual = fn(wrap('string'))
+    const tuple = Object.assign([1n], { metadata: true })
+    const arg = shape === 'tuple' ? tuple : [tuple]
+    const expected = encodeFunctionData({
+      abi: [numeric],
+      functionName: 'f',
+      args: [arg],
+    })
+    for (const abi of [
+      [numeric, textual],
+      [textual, numeric],
+    ]) {
+      expect(getAbiItem({ abi, name: 'f', args: [arg] })).toBe(numeric)
+      expect(encodeFunctionData({ abi, functionName: 'f', args: [arg] })).toBe(
+        expected,
+      )
+    }
+  })
 })
 
 test('getAmbiguousTypes treats component lists of different length as unambiguous', () => {
@@ -731,32 +1120,28 @@ test('getAmbiguousTypes recurses into array element types', () => {
   ).toEqual(['address', 'bytes20'])
 })
 
-test('an empty array still flags arg-independent element ambiguity', () => {
-  // address/bytes20 is ambiguous regardless of the argument, so an empty
-  // array (which matches both overloads and carries no signal) stays
-  // ambiguous too…
+test('an empty array reports differing declared array types as ambiguous', () => {
   expect(
     getAmbiguousTypes(
       [{ name: 'xs', type: 'address[]' }],
       [{ name: 'xs', type: 'bytes20[]' }] as never,
       [[]],
     ),
-  ).toEqual(['address', 'bytes20'])
-  // …while arg-dependent pairs have no element to justify ambiguity.
+  ).toEqual(['address[]', 'bytes20[]'])
   expect(
     getAmbiguousTypes(
       [{ name: 'xs', type: 'address[]' }],
       [{ name: 'xs', type: 'string[]' }],
       [[]],
     ),
-  ).toBeUndefined()
+  ).toEqual(['address[]', 'string[]'])
   expect(
     getAmbiguousTypes(
       [{ name: 'xs', type: 'uint256[]' }],
       [{ name: 'xs', type: 'trcToken[]' }] as never,
       [[]],
     ),
-  ).toBeUndefined()
+  ).toEqual(['uint256[]', 'trcToken[]'])
 })
 
 test('tuple arrays recurse into components per element', () => {
@@ -779,10 +1164,10 @@ test('tuple arrays recurse into components per element', () => {
       [['TMVQGm1qAQYVdetCeGRRkTWYYrLXuHK2HC']],
     ]),
   ).toEqual(['address', 'string'])
-  // An empty tuple[] arg must not crash the component recursion.
+  // An empty tuple[] cannot distinguish different component types.
   expect(
     getAmbiguousTypes(sourceInputs as never, targetInputs as never, [[]]),
-  ).toBeUndefined()
+  ).toEqual(['(address)[]', '(string)[]'])
 })
 
 // isArgOfType's array detection regex ([a-z]+[1-9]{0,3}) rejected element
@@ -1013,7 +1398,7 @@ test('throws on an ambiguous address/bytes21 overload, in either ABI order', () 
       [tronHex],
     ),
   ).toEqual(['address', 'bytes21'])
-  // Arg-independent, like address/bytes20: an empty array matches both
+  // Like address/bytes20: an empty array matches both
   // overloads and encodes identically under each — only the selector differs.
   expect(
     getAmbiguousTypes(
@@ -1021,16 +1406,16 @@ test('throws on an ambiguous address/bytes21 overload, in either ABI order', () 
       [{ name: 'xs', type: 'bytes21[]' }] as never,
       [[]],
     ),
-  ).toEqual(['address', 'bytes21'])
-  // Only the widths an accepted address form fits (20, 21) overlap: no
-  // address is a valid bytes32, so that pair settles nothing here.
+  ).toEqual(['address[]', 'bytes21[]'])
+  // Structural matching accepts strings for every bytes width. A width
+  // check at encoding time must not make ABI order select a different call.
   expect(
     getAmbiguousTypes(
       [{ name: 'x', type: 'address' }],
       [{ name: 'x', type: 'bytes32' }] as never,
       [tronHex],
     ),
-  ).toBeUndefined()
+  ).toEqual(['address', 'bytes32'])
 })
 
 test('a tuple whose own components are ambiguous still reports the inner pair', () => {
@@ -1172,4 +1557,649 @@ test('object-form tuples are read by name when nested and inside arrays', () => 
       [{ a: addr }],
     ]),
   ).toEqual(['address', 'string'])
+})
+
+// Overloads that differ only in array / tuple shape: `T[]` and `T[k]` both
+// accept `k` elements, and a tuple and an array both accept an array-form
+// value. Such a call names no single overload, in either ABI order.
+describe('overloads differing in array / tuple shape', () => {
+  const A = 'TMVQGm1qAQYVdetCeGRRkTWYYrLXuHK2HC'
+  const B = 'TDvSsdrNM5eeXNL3czpa6AxLDHZA9nwe9K'
+
+  type Input = { name?: string; type: string; components?: readonly Input[] }
+  const fn = (...inputs: Input[]) => ({
+    type: 'function',
+    name: 'f',
+    stateMutability: 'nonpayable',
+    outputs: [],
+    inputs,
+  })
+  type Fn = ReturnType<typeof fn>
+  const tuple = (...components: Input[]): Input => ({
+    name: 't',
+    type: 'tuple',
+    components,
+  })
+  const uintPairComponents: Input[] = [
+    { name: 'a', type: 'uint256' },
+    { name: 'b', type: 'uint256' },
+  ]
+  const uintPair = tuple(...uintPairComponents)
+
+  /** Every order of `items`. */
+  const permutations = (items: readonly Fn[]): Fn[][] =>
+    items.length <= 1
+      ? [[...items]]
+      : items.flatMap((item, index) =>
+          permutations(items.filter((_, i) => i !== index)).map((rest) => [
+            item,
+            ...rest,
+          ]),
+        )
+  /** The signature `args` resolve to among `items`. */
+  const resolve = (items: readonly Fn[], args: readonly unknown[]) =>
+    formatAbiItem(
+      getAbiItem({ abi: items as unknown as Abi, name: 'f', args }) as never,
+    )
+  /** The error `fn` throws, or `undefined` when it returns. */
+  const thrown = (run: () => unknown): unknown => {
+    try {
+      run()
+    } catch (error) {
+      return error
+    }
+    return undefined
+  }
+  /** Asserts `args` are ambiguous among `items` in every ABI order. */
+  const expectAmbiguous = (
+    items: readonly Fn[],
+    args: readonly unknown[],
+    types?: readonly [string, string],
+  ) => {
+    for (const abi of permutations(items)) {
+      const error = thrown(() => resolve(abi, args))
+      expect(error).toBeInstanceOf(AbiItemAmbiguityError)
+      for (const type of types ?? [])
+        expect((error as AbiItemAmbiguityError).message).toContain(
+          `\`${type}\` in \`f(`,
+        )
+    }
+  }
+  /** Asserts `args` resolve to `signature` among `items` in every ABI order. */
+  const expectResolved = (
+    items: readonly Fn[],
+    args: readonly unknown[],
+    signature: string,
+  ) => {
+    for (const abi of permutations(items))
+      expect(resolve(abi, args)).toBe(signature)
+  }
+
+  describe('T[] and T[k]', () => {
+    const dynamic = fn(
+      { name: 'xs', type: 'address[]' },
+      { name: 'n', type: 'uint256' },
+    )
+    const fixed = fn(
+      { name: 'xs', type: 'address[2]' },
+      { name: 'n', type: 'uint256' },
+    )
+
+    test('k elements are ambiguous, in either ABI order', () => {
+      expectAmbiguous(
+        [dynamic, fixed],
+        [[A, B], 1n],
+        ['address[]', 'address[2]'],
+      )
+    })
+
+    test('the error names both overloads and both types', () => {
+      const error = thrown(() => resolve([dynamic, fixed], [[A, B], 1n]))
+      expect((error as Error).message).toContain(
+        '`address[2]` in `f(address[2],uint256)`, and',
+      )
+      expect((error as Error).message).toContain(
+        '`address[]` in `f(address[],uint256)`',
+      )
+    })
+
+    test('another element count only fits T[]', () => {
+      expectResolved([dynamic, fixed], [[A, B, A], 1n], 'f(address[],uint256)')
+      expectResolved([dynamic, fixed], [[A], 1n], 'f(address[],uint256)')
+      expectResolved([dynamic, fixed], [[], 1n], 'f(address[],uint256)')
+    })
+
+    test('getAmbiguousTypes reports the pair in the order given', () => {
+      const args = [[A, B], 1n]
+      expect(
+        getAmbiguousTypes(dynamic.inputs as never, fixed.inputs as never, args),
+      ).toEqual(['address[]', 'address[2]'])
+      expect(
+        getAmbiguousTypes(fixed.inputs as never, dynamic.inputs as never, args),
+      ).toEqual(['address[2]', 'address[]'])
+      // A value only one of the two accepts settles the position.
+      expect(
+        getAmbiguousTypes(dynamic.inputs as never, fixed.inputs as never, [
+          [A, B, A],
+          1n,
+        ]),
+      ).toBeUndefined()
+    })
+
+    test('in a later parameter position', () => {
+      const items = [
+        fn({ name: 'n', type: 'uint256' }, { name: 'xs', type: 'bool[]' }),
+        fn({ name: 'n', type: 'uint256' }, { name: 'xs', type: 'bool[3]' }),
+      ]
+      expectAmbiguous(items, [1n, [true, false, true]], ['bool[]', 'bool[3]'])
+      expectResolved(items, [1n, [true, false]], 'f(uint256,bool[])')
+    })
+
+    test('element types that cannot both accept the values are not ambiguous', () => {
+      const items = [
+        fn({ name: 'xs', type: 'address[]' }),
+        fn({ name: 'xs', type: 'uint256[2]' }),
+      ]
+      expectResolved(items, [[1n, 2n]], 'f(uint256[2])')
+      expectResolved(items, [[A, B]], 'f(address[])')
+    })
+
+    test('an element-type ambiguity is still reported as the element pair', () => {
+      expectAmbiguous(
+        [
+          fn({ name: 'xs', type: 'uint8[]' }),
+          fn({ name: 'xs', type: 'uint256[2]' }),
+        ],
+        [[1n, 2n]],
+        ['uint8', 'uint256'],
+      )
+    })
+
+    test('overloads with different parameter counts are not ambiguous', () => {
+      const items = [fn({ name: 'xs', type: 'address[]' }), fixed]
+      expectResolved(items, [[A, B]], 'f(address[])')
+      expectResolved(items, [[A, B], 1n], 'f(address[2],uint256)')
+    })
+  })
+
+  describe('a tuple and T[k]', () => {
+    const tupleItem = fn(uintPair)
+    const fixed = fn({ name: 'xs', type: 'uint256[2]' })
+
+    test('an array-form value is ambiguous, in either ABI order', () => {
+      expectAmbiguous(
+        [tupleItem, fixed],
+        [[1n, 2n]],
+        ['(uint256,uint256)', 'uint256[2]'],
+      )
+    })
+
+    test('an object-form value only fits the tuple', () => {
+      expectResolved(
+        [tupleItem, fixed],
+        [{ a: 1n, b: 2n }],
+        'f((uint256,uint256))',
+      )
+      expect(
+        getAmbiguousTypes(tupleItem.inputs as never, fixed.inputs as never, [
+          { a: 1n, b: 2n },
+        ]),
+      ).toBeUndefined()
+    })
+
+    test('components of different types are ambiguous when the elements fit both', () => {
+      const mixed = fn(
+        tuple({ name: 'a', type: 'uint256' }, { name: 'b', type: 'uint8' }),
+      )
+      expectAmbiguous(
+        [mixed, fixed],
+        [[1n, 2n]],
+        ['(uint256,uint8)', 'uint256[2]'],
+      )
+    })
+
+    test('components the elements cannot all fit are not ambiguous', () => {
+      const mixed = fn(
+        tuple({ name: 'a', type: 'uint256' }, { name: 'to', type: 'address' }),
+      )
+      expectResolved([mixed, fixed], [[1n, A]], 'f((uint256,address))')
+      expectResolved([mixed, fixed], [[1n, 2n]], 'f(uint256[2])')
+    })
+
+    test('a different component count is not ambiguous', () => {
+      const triple = fn(
+        tuple(
+          { name: 'a', type: 'uint256' },
+          { name: 'b', type: 'uint256' },
+          { name: 'c', type: 'uint256' },
+        ),
+      )
+      expectResolved([triple, fixed], [[1n, 2n]], 'f(uint256[2])')
+      expectResolved(
+        [triple, fixed],
+        [[1n, 2n, 3n]],
+        'f((uint256,uint256,uint256))',
+      )
+    })
+  })
+
+  describe('a tuple and T[]', () => {
+    const tupleItem = fn(uintPair)
+    const dynamic = fn({ name: 'xs', type: 'uint256[]' })
+
+    test('an array-form value is ambiguous, in either ABI order', () => {
+      expectAmbiguous(
+        [tupleItem, dynamic],
+        [[1n, 2n]],
+        ['(uint256,uint256)', 'uint256[]'],
+      )
+    })
+
+    test('another element count only fits T[]', () => {
+      expectResolved([tupleItem, dynamic], [[1n, 2n, 3n]], 'f(uint256[])')
+      expectResolved([tupleItem, dynamic], [[]], 'f(uint256[])')
+    })
+
+    test('an object-form value only fits the tuple', () => {
+      expectResolved(
+        [tupleItem, dynamic],
+        [{ b: 2n, a: 1n }],
+        'f((uint256,uint256))',
+      )
+    })
+  })
+
+  describe('nested', () => {
+    test('an inner array dimension', () => {
+      const items = [
+        fn({ name: 'xs', type: 'address[][]' }),
+        fn({ name: 'xs', type: 'address[2][]' }),
+      ]
+      expectAmbiguous(items, [[[A, B]]], ['address[]', 'address[2]'])
+      expectAmbiguous(items, [
+        [
+          [A, B],
+          [B, A],
+        ],
+      ])
+      // One inner array of another length only fits the dynamic dimension.
+      expectResolved(items, [[[A, B], [A]]], 'f(address[][])')
+      expectResolved(items, [[[A, B, A]]], 'f(address[][])')
+    })
+
+    test('an outer array dimension', () => {
+      const items = [
+        fn({ name: 'xs', type: 'address[][]' }),
+        fn({ name: 'xs', type: 'address[][2]' }),
+      ]
+      expectAmbiguous(items, [[[A], [A, B]]], ['address[][]', 'address[][2]'])
+      expectResolved(items, [[[A]]], 'f(address[][])')
+    })
+
+    test('inside a tuple component, for array-form and object-form tuples', () => {
+      const items = [
+        fn(
+          tuple(
+            { name: 'xs', type: 'address[]' },
+            { name: 'n', type: 'uint256' },
+          ),
+        ),
+        fn(
+          tuple(
+            { name: 'xs', type: 'address[2]' },
+            { name: 'n', type: 'uint256' },
+          ),
+        ),
+      ]
+      expectAmbiguous(items, [[[A, B], 1n]], ['address[]', 'address[2]'])
+      expectAmbiguous(
+        items,
+        [{ xs: [A, B], n: 1n }],
+        ['address[]', 'address[2]'],
+      )
+      expectAmbiguous(items, [{ n: 1n, xs: [A, B] }])
+      expectResolved(
+        items,
+        [{ xs: [A, B, A], n: 1n }],
+        'f((address[],uint256))',
+      )
+    })
+
+    test('a tuple component against an array component', () => {
+      const items = [
+        fn(tuple({ ...uintPair, name: 'p' }, { name: 'n', type: 'uint256' })),
+        fn(
+          tuple(
+            { name: 'p', type: 'uint256[2]' },
+            { name: 'n', type: 'uint256' },
+          ),
+        ),
+      ]
+      expectAmbiguous(
+        items,
+        [{ p: [1n, 2n], n: 3n }],
+        ['(uint256,uint256)', 'uint256[2]'],
+      )
+      expectAmbiguous(items, [[[1n, 2n], 3n]])
+      expectResolved(
+        items,
+        [{ p: { a: 1n, b: 2n }, n: 3n }],
+        'f(((uint256,uint256),uint256))',
+      )
+    })
+
+    test('tuple arrays of different length', () => {
+      const element = [{ name: 'a', type: 'uint256' }]
+      const items = [
+        fn({ name: 'ts', type: 'tuple[]', components: element }),
+        fn({ name: 'ts', type: 'tuple[2]', components: element }),
+      ]
+      expectAmbiguous(
+        items,
+        [[{ a: 1n }, { a: 2n }]],
+        ['(uint256)[]', '(uint256)[2]'],
+      )
+      expectAmbiguous(items, [[[1n], [2n]]])
+      expectResolved(items, [[{ a: 1n }]], 'f((uint256)[])')
+    })
+
+    test('an array of tuples against an array of arrays', () => {
+      const items = [
+        fn({
+          name: 'ts',
+          type: 'tuple[]',
+          components: uintPairComponents,
+        }),
+        fn({ name: 'xs', type: 'uint256[2][]' }),
+      ]
+      expectAmbiguous(items, [[[1n, 2n]]], ['(uint256,uint256)', 'uint256[2]'])
+      // Object-form elements only fit the tuple array.
+      expectResolved(items, [[{ a: 1n, b: 2n }]], 'f((uint256,uint256)[])')
+    })
+
+    test('an empty outer array carries no element: differing inner shapes are ambiguous', () => {
+      expectAmbiguous(
+        [
+          fn({ name: 'xs', type: 'address[][]' }),
+          fn({ name: 'xs', type: 'address[2][]' }),
+        ],
+        [[]],
+        ['address[][]', 'address[2][]'],
+      )
+      expectAmbiguous(
+        [
+          fn({ name: 'xs', type: 'address[2][]' }),
+          fn({ name: 'xs', type: 'address[3][]' }),
+        ],
+        [[]],
+        ['address[2][]', 'address[3][]'],
+      )
+      expectAmbiguous(
+        [
+          fn({
+            name: 'ts',
+            type: 'tuple[]',
+            components: uintPairComponents,
+          }),
+          fn({ name: 'xs', type: 'uint256[2][]' }),
+        ],
+        [[]],
+        ['(uint256,uint256)[]', 'uint256[2][]'],
+      )
+    })
+  })
+
+  describe('the scalar types under the two shapes', () => {
+    const hexA = '0x1111111111111111111111111111111111111111'
+    const addressPair = tuple(
+      { name: 'a', type: 'address' },
+      { name: 'b', type: 'address' },
+    )
+    test('all structural matches with different selectors are ambiguous', () => {
+      const dynamic = fn({ name: 'xs', type: 'address[]' })
+      const words = fn({ name: 'xs', type: 'bytes32[2]' })
+      expectAmbiguous([dynamic, words], [[hexA, B]])
+      expectAmbiguous([fn(addressPair), words], [[hexA, B]])
+      expectAmbiguous(
+        [
+          fn({ name: 'xs', type: 'address[][]' }),
+          fn({
+            name: 'ts',
+            type: 'tuple[]',
+            components: [
+              { name: 'a', type: 'bytes32' },
+              { name: 'b', type: 'bytes32' },
+            ],
+          }),
+        ],
+        [[[hexA, B]]],
+      )
+      // As for the same pair of element types under one shape.
+      expectAmbiguous(
+        [fn({ name: 'xs', type: 'address[2]' }), words],
+        [[hexA, B]],
+      )
+
+      // The caller can explicitly select the address overload.
+      expect(
+        encodeFunctionData({
+          abi: [words, dynamic] as unknown as Abi,
+          functionName: toFunctionSelector('f(address[])'),
+          args: [[hexA, B]],
+        }).slice(0, 10),
+      ).toBe(toFunctionSelector('f(address[])'))
+    })
+
+    test('one scalar type under both shapes, whatever its spelling', () => {
+      expectAmbiguous(
+        [
+          fn({ name: 'xs', type: 'uint[]' }),
+          fn({ name: 'xs', type: 'uint256[2]' }),
+        ],
+        [[1n, 2n]],
+        ['uint[]', 'uint256[2]'],
+      )
+    })
+
+    test('a tuple and an array whose scalar types are ambiguous for the values', () => {
+      expectAmbiguous(
+        [fn(addressPair), fn({ name: 'xs', type: 'bytes20[2]' })],
+        [[hexA, hexA]],
+        ['(address,address)', 'bytes20[2]'],
+      )
+      expectAmbiguous(
+        [fn(addressPair), fn({ name: 'xs', type: 'string[]' })],
+        [[hexA, B]],
+        ['(address,address)', 'string[]'],
+      )
+    })
+
+    test('object-form tuples are read by name under an array-length pair', () => {
+      const swapped = [uintPairComponents[1]!, uintPairComponents[0]!]
+      const items = [
+        fn({ name: 'ts', type: 'tuple[]', components: uintPairComponents }),
+        fn({ name: 'ts', type: 'tuple[2]', components: swapped }),
+      ]
+      expectAmbiguous(
+        items,
+        [
+          [
+            { a: 1n, b: 2n },
+            { b: 4n, a: 3n },
+          ],
+        ],
+        ['(uint256,uint256)[]', '(uint256,uint256)[2]'],
+      )
+      expectResolved(items, [[{ a: 1n, b: 2n }]], 'f((uint256,uint256)[])')
+    })
+
+    test('an empty outer array cannot distinguish any inner types or shapes', () => {
+      expectAmbiguous(
+        [
+          fn({ name: 'xs', type: 'uint256[2][]' }),
+          fn({ name: 'xs', type: 'string[3][]' }),
+        ],
+        [[]],
+      )
+      expectAmbiguous(
+        [
+          fn({ name: 'xs', type: 'uint256[2][]' }),
+          fn({ name: 'xs', type: 'string[2][]' }),
+        ],
+        [[]],
+      )
+      expectAmbiguous(
+        [
+          fn({ name: 'xs', type: 'uint8[][]' }),
+          fn({ name: 'xs', type: 'uint256[2][]' }),
+        ],
+        [[]],
+      )
+      // With no elements, the declared array types are reported.
+      expectAmbiguous(
+        [
+          fn({ name: 'xs', type: 'address[2][]' }),
+          fn({ name: 'xs', type: 'bytes20[3][]' }),
+        ],
+        [[]],
+        ['address[2][]', 'bytes20[3][]'],
+      )
+      // A tuple and an array of another length.
+      expectAmbiguous(
+        [
+          fn({ name: 'ts', type: 'tuple[]', components: uintPairComponents }),
+          fn({ name: 'xs', type: 'uint256[3][]' }),
+        ],
+        [[]],
+        ['(uint256,uint256)[]', 'uint256[3][]'],
+      )
+      // Empty inner arrays under an outer array-length pair.
+      expectAmbiguous(
+        [
+          fn({ name: 'xs', type: 'address[][]' }),
+          fn({ name: 'xs', type: 'address[][2]' }),
+        ],
+        [[[], []]],
+        ['address[][]', 'address[][2]'],
+      )
+    })
+  })
+
+  describe('three or more overloads', () => {
+    test('every ABI order reports an ambiguity among shape overloads', () => {
+      const items = [
+        fn({ name: 'xs', type: 'address[]' }),
+        fn({ name: 'xs', type: 'address[2]' }),
+        fn(
+          tuple({ name: 'a', type: 'address' }, { name: 'b', type: 'address' }),
+        ),
+      ]
+      expectAmbiguous(items, [[A, B]])
+      // Three elements only fit the dynamic array.
+      expectResolved(items, [[A, B, A]], 'f(address[])')
+    })
+
+    test('an overload that does not match leaves the ambiguous pair reported', () => {
+      const items = [
+        fn({ name: 'xs', type: 'address[]' }),
+        fn({ name: 'n', type: 'uint256' }),
+        fn({ name: 'xs', type: 'address[2]' }),
+        fn({ name: 'xs', type: 'address[3]' }),
+      ]
+      expectAmbiguous(items, [[A, B]], ['address[]', 'address[2]'])
+      expectAmbiguous(items, [[A, B, A]], ['address[]', 'address[3]'])
+      expectResolved(items, [[A]], 'f(address[])')
+      expectResolved(items, [1n], 'f(uint256)')
+    })
+
+    test('every order rejects multiple matches without a type-pair whitelist', () => {
+      // All three types structurally accept the same string; no matching
+      // overload may hide ambiguity between the others.
+      const items = [
+        fn({ name: 'x', type: 'address' }),
+        fn({ name: 'x', type: 'function' }),
+        fn({ name: 'x', type: 'bytes20' }),
+      ]
+      expectAmbiguous(items, ['0x2b5ad5c4795c026514f8317c7a215e218dccd6cf'])
+    })
+  })
+
+  describe('selecting one overload', () => {
+    const dynamic = fn(
+      { name: 'xs', type: 'address[]' },
+      { name: 'n', type: 'uint256' },
+    )
+    const fixed = fn(
+      { name: 'xs', type: 'address[2]' },
+      { name: 'n', type: 'uint256' },
+    )
+    const args = [[A, B], 1n]
+    const signatures = ['f(address[],uint256)', 'f(address[2],uint256)']
+
+    test('getAbiItem: the 4-byte selector as the name', () => {
+      for (const abi of permutations([dynamic, fixed]))
+        for (const signature of signatures)
+          expect(
+            formatAbiItem(
+              getAbiItem({
+                abi: abi as unknown as Abi,
+                name: toFunctionSelector(signature),
+                args,
+              }) as never,
+            ),
+          ).toBe(signature)
+    })
+
+    test('getAbiItem: an ABI holding the single overload', () => {
+      expect(resolve([dynamic], args)).toBe(signatures[0])
+      expect(resolve([fixed], args)).toBe(signatures[1])
+    })
+
+    test('encodeFunctionData: ambiguous by name, resolved by selector or single-overload ABI', () => {
+      const single = [dynamic, fixed].map((item) =>
+        encodeFunctionData({
+          abi: [item] as unknown as Abi,
+          functionName: 'f',
+          args,
+        }),
+      )
+      // Same arguments, two different calls.
+      expect(single[0]).not.toBe(single[1])
+      expect(single[0]!.slice(0, 10)).toBe(toFunctionSelector(signatures[0]!))
+      expect(single[1]!.slice(0, 10)).toBe(toFunctionSelector(signatures[1]!))
+
+      for (const abi of permutations([dynamic, fixed]) as unknown as Abi[]) {
+        expect(() =>
+          encodeFunctionData({ abi, functionName: 'f', args }),
+        ).toThrowError(AbiItemAmbiguityError)
+        signatures.forEach((signature, index) => {
+          expect(
+            encodeFunctionData({
+              abi,
+              functionName: toFunctionSelector(signature),
+              args,
+            }),
+          ).toBe(single[index])
+        })
+      }
+    })
+
+    test('prepareEncodeFunctionData and decodeFunctionResult resolve the same way', () => {
+      for (const abi of permutations([dynamic, fixed]) as unknown as Abi[]) {
+        expect(() =>
+          prepareEncodeFunctionData({ abi, functionName: 'f', args }),
+        ).toThrowError(AbiItemAmbiguityError)
+        expect(() =>
+          decodeFunctionResult({ abi, functionName: 'f', args, data: '0x' }),
+        ).toThrowError(AbiItemAmbiguityError)
+        expect(
+          prepareEncodeFunctionData({
+            abi,
+            functionName: toFunctionSelector(signatures[1]!),
+            args,
+          }).functionName,
+        ).toBe(toFunctionSelector(signatures[1]!))
+      }
+    })
+  })
 })

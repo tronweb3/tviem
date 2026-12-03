@@ -1,13 +1,16 @@
 import type { Abi } from 'abitype'
 
-import type { AccountKey, TronAccount } from '../../accounts/types.js'
+import type { TronAccount } from '../../accounts/types.js'
 import type { Client } from '../../clients/createClient.js'
 import {
   defaultConsumeUserResourcePercent,
   defaultFeeLimit,
   defaultOriginEnergyLimit,
 } from '../../constants/transaction.js'
-import { BaseError, type BaseErrorType } from '../../errors/base.js'
+import {
+  InvalidParameterError,
+  type InvalidParameterErrorType,
+} from '../../errors/parameter.js'
 import {
   AccountNotFoundError,
   type AccountNotFoundErrorType,
@@ -22,7 +25,11 @@ import type {
   AddressInput,
   TronHexAddress,
 } from '../../types/address.js'
-import type { ContractConstructorArgs } from '../../types/contract.js'
+import type {
+  CallValue,
+  ContractConstructorArgs,
+  IsContractConstructorPayable,
+} from '../../types/contract.js'
 import type { Hex } from '../../types/misc.js'
 import {
   type EncodeDeployDataErrorType,
@@ -44,7 +51,7 @@ import {
   ContractType,
   contractTypeUrlPrefix,
 } from '../../utils/transaction/registry.js'
-import type { RawContract } from '../../utils/transaction/serializeRawData.js'
+import type { RawContractInput } from '../../utils/transaction/serializeRawData.js'
 import {
   EntryType,
   type SmartContractAbi,
@@ -140,17 +147,27 @@ export type DeployContractParameters<
   // the constructor cannot be extracted (wide abi), keeping the wide call
   // shape working.
   allArgs = ContractConstructorArgs<abi>,
+  // Whether the constructor is `payable` (an abi without one is not): the
+  // call value options below take a value only then.
+  payable extends boolean = IsContractConstructorPayable<abi>,
 > = {
-  /** The signing account (falls back to `client.account`). */
-  account?: TronAccount | AccountKey | undefined
+  /**
+   * The owner account (falls back to `client.account`). Signing needs
+   * a local account; the `build*` form only reads its address, so an
+   * address string works there.
+   */
+  account?: TronAccount | Address | undefined
   /** Contract ABI — used to encode constructor `args` and embedded on-chain. */
   abi: abi
   /** Contract creation bytecode. */
   bytecode: Hex
   /** Contract name stored on-chain (`SmartContract.name`). */
   name?: string | undefined
-  /** TRX sent with the deployment, in SUN (`SmartContract.call_value`). */
-  callValue?: bigint | undefined
+  /**
+   * TRX sent with the deployment, in SUN (`SmartContract.call_value`). Takes
+   * a value when the constructor is `payable`.
+   */
+  callValue?: CallValue<payable> | undefined
   /**
    * Percent of each call's energy paid by the caller
    * (`consume_user_resource_percent`); the deployer's account covers the
@@ -165,10 +182,16 @@ export type DeployContractParameters<
    * @default 10_000_000n (TronWeb's default)
    */
   originEnergyLimit?: bigint | undefined
-  /** TRC10 amount sent with the deployment (`call_token_value`). */
-  callTokenValue?: bigint | undefined
-  /** TRC10 token id (`CreateSmartContract.token_id`). */
-  tokenId?: bigint | undefined
+  /**
+   * TRC10 amount sent with the deployment (`call_token_value`). Takes a value
+   * when the constructor is `payable`.
+   */
+  callTokenValue?: CallValue<payable> | undefined
+  /**
+   * TRC10 token id (`CreateSmartContract.token_id`). Takes a value when the
+   * constructor is `payable`.
+   */
+  tokenId?: CallValue<payable> | undefined
   /** Energy/bandwidth fee ceiling in SUN (`raw_data.fee_limit`). */
   feeLimit?: bigint | undefined
   /**
@@ -184,7 +207,7 @@ export type DeployContractParameters<
    */
   expirationMs?: bigint | number | undefined
   /**
-   * Optional memo written to `raw_data.data` (hex or raw bytes). Enters the
+   * Optional memo written to `raw_data.data` (`0x` hex or bytes). Enters the
    * signed bytes; the chain charges a memo fee (`getMemoFee`, 1 TRX on
    * mainnet and Nile) on top of the transaction's normal costs.
    */
@@ -206,7 +229,7 @@ export type DeployContractReturnType = BuildAndBroadcastReturnType & {
 
 export type DeployContractErrorType =
   | AccountNotFoundErrorType
-  | BaseErrorType
+  | InvalidParameterErrorType
   | BuildAndBroadcastErrorType
   | EncodeDeployDataErrorType
   | GenContractAddressErrorType
@@ -225,7 +248,7 @@ export type BuildDeployContractReturnType = BuildTransactionReturnType
 
 export type BuildDeployContractErrorType =
   | AccountNotFoundErrorType
-  | BaseErrorType
+  | InvalidParameterErrorType
   | BuildTransactionErrorType
   | EncodeDeployDataErrorType
   | ParseAccountErrorType
@@ -241,7 +264,7 @@ function assemble(
   parameters: DeployContractParameters<Abi>,
 ): {
   account: TronAccount
-  contract: RawContract
+  contract: RawContractInput
   feeLimit: bigint
   ownerAddress: TronHexAddress
 } {
@@ -256,7 +279,7 @@ function assemble(
 
   // A contract deployment needs an energy budget — default the fee limit like
   // writeContract so the natural no-feeLimit call is not rejected on-chain for
-  // fee_limit 0. An explicit `0n` is still honored (nullish-coalesced).
+  // fee_limit 0.
   const feeLimit = parameters.feeLimit ?? defaultFeeLimit
 
   // The two on-chain economics fields default to the ecosystem-standard
@@ -273,12 +296,13 @@ function assemble(
   // [0, 100] ("percent not in [0, 100]"), so an out-of-range value would
   // sign a doomed deployment.
   if (consumeUserResourcePercent < 0n || consumeUserResourcePercent > 100n)
-    throw new BaseError(
+    throw new InvalidParameterError(
       `Invalid consumeUserResourcePercent: ${consumeUserResourcePercent}. Expected a percentage in [0, 100].`,
+      { param: 'consumeUserResourcePercent', reason: 'range' },
     )
 
   // Build the CreateSmartContract (constructor args ABI-encoded onto bytecode).
-  const contract: RawContract = {
+  const contract: RawContractInput = {
     type: ContractType.CreateSmartContract,
     parameter: {
       type_url: `${contractTypeUrlPrefix}CreateSmartContract`,

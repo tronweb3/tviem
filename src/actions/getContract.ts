@@ -9,12 +9,18 @@ import type {
 
 import type { Client } from '../clients/createClient.js'
 import { AbiEventNotFoundError, AbiEventOverloadError } from '../errors/abi.js'
-import { BaseError } from '../errors/base.js'
+import { InvalidParameterError } from '../errors/parameter.js'
 import type { ErrorType } from '../errors/utils.js'
 import type { Address } from '../types/address.js'
-import type { ContractFunctionName } from '../types/contract.js'
+import type { ContractFunctionName, IsPayable } from '../types/contract.js'
+import type { EventFilterArgs, WideEventFilterArgs } from '../types/log.js'
 import type { Hex } from '../types/misc.js'
-import type { IsNever, Prettify } from '../types/utils.js'
+import type {
+  Filter,
+  InferProperty,
+  IsNever,
+  Prettify,
+} from '../types/utils.js'
 import type { TronAbiParametersToPrimitiveTypes } from '../utils/abi/encodeAbiParameters.js'
 import { formatAbiItem } from '../utils/abi/formatAbiItem.js'
 import { getAction } from '../utils/getAction.js'
@@ -63,18 +69,42 @@ type ReadOptions = Prettify<
   Omit<ReadContractParameters, 'abi' | 'address' | 'functionName' | 'args'>
 >
 /** The `write.<fn>` per-call options: {@link WriteContractParameters} minus the
- * facade-supplied fields. */
-type WriteOptions = Prettify<
-  Omit<WriteContractParameters, 'abi' | 'address' | 'functionName' | 'args'>
+ * facade-supplied fields. The call value options take a value when the
+ * function is `payable`. */
+type WriteOptions<payable extends boolean = boolean> = Prettify<
+  PayableOptions<
+    Omit<WriteContractParameters, 'abi' | 'address' | 'functionName' | 'args'>,
+    payable
+  >
 >
-/** The `estimateEnergy.<fn>` per-call options. */
-type EstimateOptions = Prettify<
-  Omit<EstimateEnergyParameters, 'abi' | 'address' | 'functionName' | 'args'>
+/** The `estimateEnergy.<fn>` per-call options. The call value options take a
+ * value when the function is `payable`. */
+type EstimateOptions<payable extends boolean = boolean> = Prettify<
+  PayableOptions<
+    Omit<EstimateEnergyParameters, 'abi' | 'address' | 'functionName' | 'args'>,
+    payable
+  >
 >
 
-/** ABI input args in TRON flavor: `address` positions accept any TRON form
- * (Base58 `T…`, `41…` hex, `0x…` EVM); integers accept `bigint | number`. */
-type TronArgs<abiFunction extends AbiFunction> =
+/** `options` as they are when `payable`, otherwise with `callValue`,
+ * `callTokenValue` and `tokenId` typed `undefined`. */
+type PayableOptions<options, payable extends boolean> = [payable] extends [
+  false,
+]
+  ? {
+      [key in keyof options]: key extends
+        | 'callValue'
+        | 'callTokenValue'
+        | 'tokenId'
+        ? undefined
+        : options[key]
+    }
+  : options
+
+/** The argument tuple of one ABI function, in the TRON `inputs` mapping:
+ * `address` positions accept any TRON form (Base58 `T…`, `41…` hex, `0x…`
+ * EVM); integers accept `bigint | number`. */
+type FunctionArgs<abiFunction extends AbiFunction> =
   TronAbiParametersToPrimitiveTypes<abiFunction['inputs'], 'inputs'>
 
 /** Collapses a mapped outputs tuple like the decode layer: `[]` → `void`,
@@ -85,9 +115,9 @@ type CollapseOutputs<outputs> = outputs extends readonly []
     ? output
     : outputs
 
-/** ABI outputs in TRON flavor: `address` positions brand out to Base58
- * `Address`; integers to `bigint`. */
-type TronReturn<abiFunction extends AbiFunction> = CollapseOutputs<
+/** The return type of one ABI function, in the TRON `outputs` mapping:
+ * `address` positions are the Base58 `Address`; integers `bigint`. */
+type FunctionReturnType<abiFunction extends AbiFunction> = CollapseOutputs<
   TronAbiParametersToPrimitiveTypes<abiFunction['outputs'], 'outputs'>
 >
 
@@ -97,52 +127,79 @@ type GetReadFunction<
   abiFunction extends AbiFunction = abi extends Abi
     ? ExtractAbiFunction<abi, functionName, 'pure' | 'view'>
     : AbiFunction,
-  _args = TronArgs<abiFunction>,
+  _args = FunctionArgs<abiFunction>,
 > = (
   ...parameters: _args extends readonly []
     ? [options?: ReadOptions]
     : [args: _args, options?: ReadOptions]
-) => Promise<TronReturn<abiFunction>>
+) => Promise<FunctionReturnType<abiFunction>>
+
+/** The `nonpayable` / `payable` functions `functionName` names in `abi` (one
+ * per overload), or the wide `AbiFunction` when the abi type does not list
+ * the name (a wide abi). */
+type WriteAbiFunction<
+  abi extends Abi | readonly unknown[],
+  functionName extends ContractFunctionName<abi, 'nonpayable' | 'payable'>,
+> = abi extends Abi
+  ? [ExtractAbiFunction<abi, functionName, 'nonpayable' | 'payable'>] extends [
+      never,
+    ]
+    ? AbiFunction
+    : ExtractAbiFunction<abi, functionName, 'nonpayable' | 'payable'>
+  : AbiFunction
 
 type GetWriteFunction<
   abi extends Abi | readonly unknown[],
   functionName extends ContractFunctionName<abi, 'nonpayable' | 'payable'>,
-  abiFunction extends AbiFunction = abi extends Abi
-    ? ExtractAbiFunction<abi, functionName, 'nonpayable' | 'payable'>
-    : AbiFunction,
-  _args = TronArgs<abiFunction>,
+  abiFunction extends AbiFunction = WriteAbiFunction<abi, functionName>,
 > = (
-  ...parameters: _args extends readonly []
-    ? [options?: WriteOptions]
-    : [args: _args, options?: WriteOptions]
+  // one parameter list per overload: its options follow its mutability
+  ...parameters: abiFunction extends AbiFunction
+    ? FunctionArgs<abiFunction> extends readonly []
+      ? [options?: WriteOptions<IsPayable<abiFunction>>]
+      : [
+          args: FunctionArgs<abiFunction>,
+          options?: WriteOptions<IsPayable<abiFunction>>,
+        ]
+    : never
 ) => Promise<WriteContractReturnType>
 
 type GetEstimateFunction<
   abi extends Abi | readonly unknown[],
   functionName extends ContractFunctionName<abi, 'nonpayable' | 'payable'>,
-  abiFunction extends AbiFunction = abi extends Abi
-    ? ExtractAbiFunction<abi, functionName, 'nonpayable' | 'payable'>
-    : AbiFunction,
-  _args = TronArgs<abiFunction>,
+  abiFunction extends AbiFunction = WriteAbiFunction<abi, functionName>,
 > = (
-  ...parameters: _args extends readonly []
-    ? [options?: EstimateOptions]
-    : [args: _args, options?: EstimateOptions]
+  // one parameter list per overload: its options follow its mutability
+  ...parameters: abiFunction extends AbiFunction
+    ? FunctionArgs<abiFunction> extends readonly []
+      ? [options?: EstimateOptions<IsPayable<abiFunction>>]
+      : [
+          args: FunctionArgs<abiFunction>,
+          options?: EstimateOptions<IsPayable<abiFunction>>,
+        ]
+    : never
 ) => Promise<bigint>
 
 /** Facade `getEvents.<Event>(options?)` filters — everything `getLogs` takes
  * except `address` / `event` / `events` / `topics` (which the facade binds).
  * The block selectors are the same union `getLogs` declares — a range, or one
  * block by hash, never both — so the combination it refuses at runtime does
- * not compile here either. */
-export type GetEventsOptions = {
+ * not compile here either. `args` is typed from `abiEvent`; without type
+ * arguments it is untyped. The `args` type argument is the type of the filter
+ * passed: one that cannot be checked against `abiEvent` (see
+ * {@link WideEventFilterArgs}) is accepted as it is. */
+export type GetEventsOptions<
+  abiEvent extends AbiEvent = AbiEvent,
+  strict extends boolean | undefined = boolean | undefined,
+  args = never,
+> = {
   /**
    * Indexed argument filter, positional over the indexed inputs or keyed by
    * name. An array entry is an OR-list; `null` / `undefined` is a wildcard.
    */
-  args?: readonly unknown[] | Record<string, unknown> | undefined
+  args?: EventFilterArgs<abiEvent> | WideEventFilterArgs<args> | undefined
   /** Drop logs that do not decode against the event ABI. @default false */
-  strict?: boolean | undefined
+  strict?: strict | undefined
 } & (
   | {
       /** Inclusive lower block bound. @default 'latest' (node default) */
@@ -157,21 +214,43 @@ export type GetEventsOptions = {
       /** Restrict to the single block with this hash. */
       blockHash?: Hex | undefined
     }
-)
+) &
+  InferProperty<'strict', strict>
+
+/** `getEvents.<Event>` when the event cannot be resolved from the ABI type. */
+type GetEventsWideFunction = (
+  options?: GetEventsOptions,
+) => Promise<GetLogsReturnType>
+
+/** `getEvents.<Event>` for one event name: the logs (and the `args` filter)
+ * are inferred from the event, and `strict` from the options. Options held in
+ * a variable of the unparameterised {@link GetEventsOptions} are accepted too.
+ * A name carried by several events of the ABI is rejected at call time, so its
+ * promise never resolves to a value. */
+type GetEventsFunction<
+  abi extends Abi | readonly unknown[],
+  eventName extends string,
+  _abiEvents = Filter<abi, { type: 'event'; name: eventName }>,
+> = _abiEvents extends readonly [infer abiEvent extends AbiEvent]
+  ? <strict extends boolean | undefined = undefined, const args = never>(
+      options?: GetEventsOptions<abiEvent, strict, args>,
+    ) => Promise<GetLogsReturnType<abiEvent, [abiEvent], strict>>
+  : _abiEvents extends readonly [unknown, unknown, ...unknown[]]
+    ? (options?: GetEventsOptions) => Promise<never>
+    : GetEventsWideFunction
 
 /** `getEvents.<Event>(options?)` → the decoded logs matching that event. */
-type GetEventsGroup<_eventNames extends string> =
+type GetEventsGroup<
+  abi extends Abi | readonly unknown[],
+  _eventNames extends string,
+> =
   IsNever<_eventNames> extends true
-    ? {
-        [eventName: string]: (
-          options?: GetEventsOptions,
-        ) => Promise<GetLogsReturnType>
-      }
-    : {
-        [eventName in _eventNames]: (
-          options?: GetEventsOptions,
-        ) => Promise<GetLogsReturnType>
-      }
+    ? { [eventName: string]: GetEventsWideFunction }
+    : string extends _eventNames
+      ? { [eventName: string]: GetEventsWideFunction }
+      : {
+          [eventName in _eventNames]: GetEventsFunction<abi, eventName>
+        }
 
 export type GetContractReturnType<
   abi extends Abi | readonly unknown[] = Abi,
@@ -202,7 +281,7 @@ export type GetContractReturnType<
   {
     abi: abi
     address: address
-    getEvents: GetEventsGroup<_eventNames>
+    getEvents: GetEventsGroup<abi, _eventNames>
   } & (_hasRead extends true
     ? IsNever<_readNames> extends true
       ? unknown
@@ -479,8 +558,9 @@ function assertNoBoundOptions(
 ): void {
   for (const field of fields)
     if ((options as Record<string, unknown>)[field] !== undefined)
-      throw new BaseError(
+      throw new InvalidParameterError(
         `Invalid \`${field}\` option for \`${method}\`: \`${field}\` is bound by the contract instance and cannot be overridden per call.`,
+        { param: field, reason: 'conflict' },
       )
 }
 

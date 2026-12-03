@@ -1,4 +1,4 @@
-import type { AccountKey, TronAccount } from '../../accounts/types.js'
+import type { TronAccount } from '../../accounts/types.js'
 import type { Client } from '../../clients/createClient.js'
 import {
   AccountNotFoundError,
@@ -18,9 +18,9 @@ import {
   ContractType,
   contractTypeUrlPrefix,
 } from '../../utils/transaction/registry.js'
-import type { RawContract } from '../../utils/transaction/serializeRawData.js'
+import type { RawContractInput } from '../../utils/transaction/serializeRawData.js'
 import {
-  type DelegateResourceContract,
+  type DelegateResourceContractInput,
   type ResourceCodeOfErrorType,
   resourceCodeOf,
 } from '../../utils/transaction/types.js'
@@ -41,8 +41,12 @@ import {
 export type DelegateResource = 'BANDWIDTH' | 'ENERGY'
 
 export type DelegateResourceParameters = {
-  /** The signing (delegator) account (falls back to `client.account`). */
-  account?: TronAccount | AccountKey | undefined
+  /**
+   * The owner (delegator) account (falls back to `client.account`). Signing needs
+   * a local account; the `build*` form only reads its address, so an
+   * address string works there.
+   */
+  account?: TronAccount | Address | undefined
   /** Recipient of the delegated resource. */
   receiverAddress: Address
   /** Amount to delegate, in SUN. */
@@ -69,7 +73,7 @@ export type DelegateResourceParameters = {
    */
   expirationMs?: bigint | number | undefined
   /**
-   * Optional memo written to `raw_data.data` (hex or raw bytes). Enters the
+   * Optional memo written to `raw_data.data` (`0x` hex or bytes). Enters the
    * signed bytes; the chain charges a memo fee (`getMemoFee`, 1 TRX on
    * mainnet and Nile) on top of the transaction's normal costs.
    */
@@ -106,7 +110,7 @@ export type BuildDelegateResourceErrorType =
 function assemble(
   client: Client,
   parameters: DelegateResourceParameters,
-): { account: TronAccount; contract: RawContract } {
+): { account: TronAccount; contract: RawContractInput } {
   const { receiverAddress, balance, resource, lock, lockPeriod } = parameters
 
   // Resolve the owner/signing account (per-call, else hoisted on the Client).
@@ -114,7 +118,7 @@ function assemble(
   if (!source) throw new AccountNotFoundError()
   const account = parseAccount(source)
 
-  const value: DelegateResourceContract = {
+  const value: DelegateResourceContractInput = {
     owner_address: addressToHex(account.address),
     resource: resourceCodeOf(resource),
     balance,
@@ -126,7 +130,7 @@ function assemble(
     if (lockPeriod !== undefined) value.lock_period = lockPeriod
   }
 
-  const contract: RawContract = {
+  const contract: RawContractInput = {
     type: ContractType.DelegateResourceContract,
     parameter: {
       type_url: `${contractTypeUrlPrefix}DelegateResourceContract`,

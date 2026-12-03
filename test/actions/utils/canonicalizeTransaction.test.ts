@@ -1,14 +1,14 @@
 import { expect, test } from 'vitest'
 import type { SignableTransaction } from '../../../src/accounts/types.js'
 import { canonicalizeTransaction } from '../../../src/actions/utils/canonicalizeTransaction.js'
-import { BaseError } from '../../../src/errors/base.js'
 import type { TronHexAddress } from '../../../src/types/address.js'
 import { toBase58 } from '../../../src/utils/address/toBase58.js'
 import { decodeRawData } from '../../../src/utils/transaction/decodeRawData.js'
+import type { RawData } from '../../../src/utils/transaction/serializeRawData.js'
 import { loadTxFixtureFile } from '../../fixtures/tx/loader.js'
 
 const [transfer] = loadTxFixtureFile('transfer-contract.json')
-const canonicalRawData = decodeRawData(transfer!.rawDataHex)
+const canonicalRawData: RawData = decodeRawData(transfer!.rawDataHex)
 const canonical: SignableTransaction = {
   txID: transfer!.txID,
   raw_data: canonicalRawData,
@@ -16,22 +16,25 @@ const canonical: SignableTransaction = {
   signature: ['ab'.repeat(65)],
 }
 
-// The same bytes, spelled the way java-tron renders them for `visible: true`.
-const value = canonicalRawData.contract[0]!.parameter.value as {
-  owner_address: TronHexAddress
-  to_address: TronHexAddress
-}
-const visibleRawData = {
+// The decoded contract narrows through its `type` discriminant.
+const canonicalContract = canonicalRawData.contract[0]!
+if (canonicalContract.type !== 'TransferContract')
+  throw new Error('transfer-contract fixture is not a TransferContract')
+const value = canonicalContract.parameter.value
+
+// The same bytes, spelled the way java-tron renders them for `visible: true`
+// (Base58 addresses are still a `string`, so this is a `RawData` too).
+const visibleRawData: RawData = {
   ...canonicalRawData,
   contract: [
     {
-      ...canonicalRawData.contract[0]!,
+      ...canonicalContract,
       parameter: {
-        ...canonicalRawData.contract[0]!.parameter,
+        ...canonicalContract.parameter,
         value: {
           ...value,
-          owner_address: toBase58(value.owner_address),
-          to_address: toBase58(value.to_address),
+          owner_address: toBase58(value.owner_address as TronHexAddress),
+          to_address: toBase58(value.to_address as TronHexAddress),
         },
       },
     },
@@ -42,7 +45,7 @@ test('a canonical transaction comes back equal', () => {
   expect(canonicalizeTransaction(canonical)).toEqual(canonical)
 })
 
-test('re-derives raw_data from the checked bytes, keeping every other field', () => {
+test('re-derives raw_data from raw_data_hex, keeping every other field', () => {
   expect(
     canonicalizeTransaction({ ...canonical, raw_data: visibleRawData }),
   ).toEqual(canonical)
@@ -64,11 +67,9 @@ test('does not invent a `visible` key the transaction never carried', () => {
   ).not.toHaveProperty('visible')
 })
 
-test('throws when the triple fails txCheck', () => {
-  expect(() =>
-    canonicalizeTransaction({ ...canonical, txID: 'ab'.repeat(32) }),
-  ).toThrow(BaseError)
-  expect(() =>
-    canonicalizeTransaction({ ...canonical, txID: 'ab'.repeat(32) }),
-  ).toThrow('integrity check (txCheck)')
+test('preserves the supplied txID when decoding raw_data_hex', () => {
+  const txID = 'ab'.repeat(32)
+  expect(
+    canonicalizeTransaction({ ...canonical, txID, raw_data: visibleRawData }),
+  ).toEqual({ ...canonical, txID })
 })

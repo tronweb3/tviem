@@ -33,6 +33,30 @@ test('root barrel exposes error classes', () => {
   expect(mod.BaseError.name).toBe('BaseError')
 })
 
+test('root barrel exposes the named validation error classes', () => {
+  const errors = [
+    new mod.InvalidParameterError('x', { param: 'p', reason: 'type' }),
+    new mod.MissingFieldError('x', { field: 'f' }),
+    new mod.InvalidBlockHeaderError('x'),
+    new mod.InvalidSignatureError('x'),
+    new mod.TypedDataError('x'),
+    new mod.PermissionError('x'),
+    new mod.TransactionIntegrityError('x'),
+    new mod.NodeResponseMalformedError('x'),
+  ]
+  for (const error of errors) expect(error).toBeInstanceOf(mod.BaseError)
+  expect(errors.map((error) => error.name)).toEqual([
+    'InvalidParameterError',
+    'MissingFieldError',
+    'InvalidBlockHeaderError',
+    'InvalidSignatureError',
+    'TypedDataError',
+    'PermissionError',
+    'TransactionIntegrityError',
+    'NodeResponseMalformedError',
+  ])
+})
+
 test('utils barrel exposes public utils', () => {
   expect(utils.parseTrx('0.000001')).toBe(1n)
   expect(utils.toBase58('0x2b5ad5c4795c026514f8317c7a215e218dccd6cf')).toBe(
@@ -91,4 +115,18 @@ test('root barrel exposes createTransport / createWalletClient / node errors', (
   expect(typeof mod.createClient).toBe('function')
   expect(new mod.TronNodeError('boom')).toBeInstanceOf(mod.BaseError)
   expect(new mod.AccountNotFoundError()).toBeInstanceOf(mod.BaseError)
+  expect(
+    new mod.AccountTypeNotSupportedError({ type: 'json-rpc' }),
+  ).toBeInstanceOf(mod.BaseError)
+  expect(new mod.InvalidPrivateKeyError({ reason: 'format' })).toBeInstanceOf(
+    mod.BaseError,
+  )
+})
+
+test('root barrel exposes UserRejectedRequestError as a BaseError subclass', () => {
+  const err = new mod.UserRejectedRequestError()
+  expect(err).toBeInstanceOf(mod.BaseError)
+  expect(err.name).toBe('UserRejectedRequestError')
+  expect(mod.UserRejectedRequestError.code).toBe(4001)
+  expect(err.code).toBe(4001)
 })

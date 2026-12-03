@@ -1,4 +1,4 @@
-import type { AccountKey, TronAccount } from '../../accounts/types.js'
+import type { TronAccount } from '../../accounts/types.js'
 import type { Client } from '../../clients/createClient.js'
 import {
   AccountNotFoundError,
@@ -9,11 +9,15 @@ import {
   type ParseAccountErrorType,
   parseAccount,
 } from '../../types/account.js'
+import type { Address } from '../../types/address.js'
 import {
   type AddressToHexErrorType,
   addressToHex,
 } from '../../utils/address/addressToHex.js'
-import { int64InputToBigInt } from '../../utils/transaction/int64.js'
+import {
+  type Int64InputToBigIntErrorType,
+  int64InputToBigInt,
+} from '../../utils/transaction/int64.js'
 import {
   type FlexErrorType,
   type FlexInput,
@@ -23,8 +27,8 @@ import {
   ContractType,
   contractTypeUrlPrefix,
 } from '../../utils/transaction/registry.js'
-import type { RawContract } from '../../utils/transaction/serializeRawData.js'
-import type { ExchangeInjectContract } from '../../utils/transaction/types.js'
+import type { RawContractInput } from '../../utils/transaction/serializeRawData.js'
+import type { ExchangeInjectContractInput } from '../../utils/transaction/types.js'
 import {
   type BuildAndBroadcastErrorType,
   type BuildAndBroadcastReturnType,
@@ -39,8 +43,12 @@ import {
 } from './utils/buildTransaction.js'
 
 export type ExchangeInjectParameters = {
-  /** The signing (owner) account (falls back to `client.account`). */
-  account?: TronAccount | AccountKey | undefined
+  /**
+   * The owner (owner) account (falls back to `client.account`). Signing needs
+   * a local account; the `build*` form only reads its address, so an
+   * address string works there.
+   */
+  account?: TronAccount | Address | undefined
   /** Id of the exchange to inject liquidity into. */
   exchangeId: bigint | number
   /**
@@ -63,7 +71,7 @@ export type ExchangeInjectParameters = {
    */
   expirationMs?: bigint | number | undefined
   /**
-   * Optional memo written to `raw_data.data` (hex or raw bytes). Enters the
+   * Optional memo written to `raw_data.data` (`0x` hex or bytes). Enters the
    * signed bytes; the chain charges a memo fee (`getMemoFee`, 1 TRX on
    * mainnet and Nile) on top of the transaction's normal costs.
    */
@@ -74,6 +82,7 @@ export type ExchangeInjectReturnType = BuildAndBroadcastReturnType
 export type ExchangeInjectErrorType =
   | AccountNotFoundErrorType
   | BuildAndBroadcastErrorType
+  | Int64InputToBigIntErrorType
   | FlexErrorType
   | ParseAccountErrorType
   | AddressToHexErrorType
@@ -88,6 +97,7 @@ export type BuildExchangeInjectReturnType = BuildTransactionReturnType
 export type BuildExchangeInjectErrorType =
   | AccountNotFoundErrorType
   | BuildTransactionErrorType
+  | Int64InputToBigIntErrorType
   | FlexErrorType
   | ParseAccountErrorType
   | AddressToHexErrorType
@@ -97,7 +107,7 @@ export type BuildExchangeInjectErrorType =
 function assemble(
   client: Client,
   parameters: ExchangeInjectParameters,
-): { account: TronAccount; contract: RawContract } {
+): { account: TronAccount; contract: RawContractInput } {
   const { exchangeId, tokenId, quant } = parameters
 
   // Resolve the owner/signing account (per-call, else hoisted on the Client).
@@ -105,14 +115,14 @@ function assemble(
   if (!source) throw new AccountNotFoundError()
   const account = parseAccount(source)
 
-  const value: ExchangeInjectContract = {
+  const value: ExchangeInjectContractInput = {
     owner_address: addressToHex(account.address),
     exchange_id: int64InputToBigInt('exchangeId', exchangeId),
     token_id: flexToHex(tokenId),
     quant,
   }
 
-  const contract: RawContract = {
+  const contract: RawContractInput = {
     type: ContractType.ExchangeInjectContract,
     parameter: {
       type_url: `${contractTypeUrlPrefix}ExchangeInjectContract`,

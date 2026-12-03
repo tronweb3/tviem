@@ -1,10 +1,15 @@
 import { describe, expect, test } from 'vitest'
 import type { SignableTransaction } from '../../../src/accounts/types.js'
-import { signTransaction } from '../../../src/accounts/utils/signTransaction.js'
+import {
+  signTransaction,
+  signTransactionAs,
+} from '../../../src/accounts/utils/signTransaction.js'
+import { TransactionIntegrityError } from '../../../src/errors/transaction.js'
 import { decodeRawData } from '../../../src/utils/transaction/decodeRawData.js'
 import { getTransactionId } from '../../../src/utils/transaction/getTransactionId.js'
 import {
   type RawData,
+  type RawDataInput,
   toRawDataHex,
 } from '../../../src/utils/transaction/serializeRawData.js'
 import {
@@ -130,6 +135,44 @@ describe('signTransaction', () => {
     )
   })
 
+  test('the txCheck failure is a TransactionIntegrityError without a field', () => {
+    let caught: unknown
+    try {
+      signTransaction({
+        transaction: {
+          ...triple(canonicalRawData),
+          txID: 'deadbeef'.repeat(8),
+        },
+        privateKey: pk1,
+      })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(TransactionIntegrityError)
+    expect(caught).toMatchObject({
+      name: 'TransactionIntegrityError',
+      shortMessage: integrityError,
+    })
+    expect((caught as TransactionIntegrityError).field).toBeUndefined()
+  })
+
+  test('the owner mismatch is a TransactionIntegrityError on `owner_address`', () => {
+    let caught: unknown
+    try {
+      signTransaction({
+        transaction: triple(withOwner(canonicalRawData, pk2HexAddress)),
+        privateKey: pk1,
+      })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(TransactionIntegrityError)
+    expect(caught).toMatchObject({
+      name: 'TransactionIntegrityError',
+      field: 'owner_address',
+    })
+  })
+
   test('accepts a matching owner across address forms', () => {
     // A Base58 owner_address serializes to the same 21 payload bytes, so the
     // triple stays byte-identical to the canonical one — and the owner guard
@@ -171,23 +214,32 @@ describe('signTransaction', () => {
     expect(signed.signature).toEqual([canonicalSig])
   })
 
-  test('an explicit address relaxes the owner guard (non-owner co-sign)', () => {
-    // A foreign owner would normally throw; passing the transaction's own
-    // owner_address as `address` (what multiSign does after its permission
-    // validations) lets any key co-sign.
+  test('signTransactionAs compares the owner guard against the given address (non-owner co-sign)', () => {
+    // The public signTransaction compares against the key's own address; the
+    // internal signTransactionAs takes the address, which is how multiSign
+    // lets any key co-sign after its permission validations.
     const foreignOwned = triple(
       withPermission(withOwner(canonicalRawData, pk2HexAddress), 2),
     )
     expect(() =>
       signTransaction({ transaction: foreignOwned, privateKey: pk1 }),
     ).toThrow(/owner_address/)
-    const signed = signTransaction({
+    const signed = signTransactionAs({
       transaction: foreignOwned,
       privateKey: pk1,
       address: pk2Address,
     })
     expect(signed.signature).toHaveLength(1)
     expect(signed.txID).toBe(foreignOwned.txID)
+    // The public form has no `address`.
+    expect(() =>
+      signTransaction({
+        transaction: foreignOwned,
+        privateKey: pk1,
+        // @ts-expect-error -- `address` is not a parameter of signTransaction
+        address: pk2Address,
+      }),
+    ).toThrow(/owner_address/)
   })
 
   test('re-signing a bound transaction with the same key is idempotent', () => {
@@ -298,10 +350,9 @@ describe('signTransaction', () => {
   })
 
   test('defuses a getter that swaps txID between check and sign (TOCTOU)', () => {
-    // A malicious transaction can pass txCheck with an honest txID and then
-    // hand a different digest to the actual signing read — unless the
-    // transaction is snapshotted (cloned) before any check. The signature
-    // must cover the checked digest, never the swapped one.
+    // A getter that returns different txID values on successive reads: the
+    // transaction is snapshotted before any check, so the signature covers
+    // the checked digest.
     const honest = triple(canonicalRawData)
     let reads = 0
     const evil = {
@@ -322,7 +373,8 @@ describe('signTransaction', () => {
     // `bytes` accepts raw bytes on the encode side, and a snapshot that
     // turned a Uint8Array into a plain object would serialize to something
     // else entirely — the transaction would fail its own integrity check.
-    const raw_data: RawData = {
+    // The canonical vector's owner is pk1, spelled here as an input address.
+    const raw_data: RawDataInput = {
       ...canonicalRawData,
       contract: [
         {
@@ -330,20 +382,19 @@ describe('signTransaction', () => {
           parameter: {
             type_url: 'type.googleapis.com/protocol.AccountUpdateContract',
             value: {
-              owner_address: (
-                canonicalRawData.contract[0]!.parameter.value as Record<
-                  string,
-                  unknown
-                >
-              ).owner_address,
+              owner_address: pk1Address,
               account_name: new Uint8Array([0xde, 0xad, 0xbe, 0xef]),
             },
           },
         },
       ],
-    } as RawData
+    }
+    // `SignableTransaction.raw_data` is declared in the decoded shape; the
+    // sign path nonetheless serializes whatever model it is handed, which is
+    // what this test exercises — so the input-shaped model is widened past
+    // the declaration here.
     const signed = signTransaction({
-      transaction: triple(raw_data),
+      transaction: triple(raw_data as unknown as RawData),
       privateKey: pk1,
     })
     expect(signed.signature).toHaveLength(1)

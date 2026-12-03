@@ -1,4 +1,4 @@
-import type { Abi, AbiStateMutability } from 'abitype'
+import type { Abi, AbiEvent, AbiStateMutability } from 'abitype'
 import {
   type EstimateEnergyParameters,
   type EstimateEnergyReturnType,
@@ -74,8 +74,8 @@ import {
   waitForTransactionReceipt,
 } from '../../actions/public/waitForTransactionReceipt.js'
 import type {
+  ContractFunctionArgs,
   ContractFunctionName,
-  TronContractFunctionArgs,
 } from '../../types/contract.js'
 import { getAction } from '../../utils/getAction.js'
 import type { Client } from '../createClient.js'
@@ -96,7 +96,16 @@ export type PublicActions = {
   /** Fetches a block by number. */
   getBlock: (parameters: GetBlockParameters) => Promise<GetBlockReturnType>
   /** Reads event logs matching a filter, via the JSON-RPC `eth_getLogs` method. */
-  getLogs: (parameters?: GetLogsParameters) => Promise<GetLogsReturnType>
+  getLogs: <
+    const abiEvent extends AbiEvent | undefined = undefined,
+    const abiEvents extends
+      | readonly AbiEvent[]
+      | undefined = abiEvent extends AbiEvent ? [abiEvent] : undefined,
+    strict extends boolean | undefined = undefined,
+    const args = never,
+  >(
+    parameters?: GetLogsParameters<abiEvent, abiEvents, strict, args>,
+  ) => Promise<GetLogsReturnType<abiEvent, abiEvents, strict>>
   /** Fetches the latest block (chain head, or solidified with `confirmed`). */
   getNowBlock: (
     parameters?: GetNowBlockParameters,
@@ -115,11 +124,11 @@ export type PublicActions = {
   readContract: <
     const abi extends Abi | readonly unknown[],
     functionName extends ContractFunctionName<abi, 'pure' | 'view'>,
-    const args extends TronContractFunctionArgs<
+    const args extends ContractFunctionArgs<
       abi,
       'pure' | 'view',
       functionName
-    > = TronContractFunctionArgs<abi, 'pure' | 'view', functionName>,
+    > = ContractFunctionArgs<abi, 'pure' | 'view', functionName>,
   >(
     parameters: ReadContractParameters<abi, functionName, args>,
   ) => Promise<ReadContractReturnType<abi, functionName, args>>
@@ -127,18 +136,23 @@ export type PublicActions = {
   estimateEnergy: <
     const abi extends Abi | readonly unknown[],
     functionName extends ContractFunctionName<abi, 'nonpayable' | 'payable'>,
+    const args extends ContractFunctionArgs<
+      abi,
+      'nonpayable' | 'payable',
+      functionName
+    > = ContractFunctionArgs<abi, 'nonpayable' | 'payable', functionName>,
   >(
-    parameters: EstimateEnergyParameters<abi, functionName>,
+    parameters: EstimateEnergyParameters<abi, functionName, args>,
   ) => Promise<EstimateEnergyReturnType>
   /** Constant-calls (simulates) a contract function of any mutability. */
   triggerConstantContract: <
     const abi extends Abi | readonly unknown[],
     functionName extends ContractFunctionName<abi>,
-    const args extends TronContractFunctionArgs<
+    const args extends ContractFunctionArgs<
       abi,
       AbiStateMutability,
       functionName
-    > = TronContractFunctionArgs<abi, AbiStateMutability, functionName>,
+    > = ContractFunctionArgs<abi, AbiStateMutability, functionName>,
   >(
     parameters: TriggerConstantContractParameters<abi, functionName, args>,
   ) => Promise<TriggerConstantContractReturnType<abi, functionName, args>>
@@ -173,8 +187,15 @@ export function publicActions(client: Client): PublicActions {
       getAction(client, getAccountResources, 'getAccountResources')(parameters),
     getBlock: (parameters) =>
       getAction(client, getBlock, 'getBlock')(parameters),
-    getLogs: (parameters = {}) =>
-      getAction(client, getLogs, 'getLogs')(parameters),
+    // getAction erases the action's type parameters (it sees the wide
+    // instantiation), so the generic signature promised by the interface is
+    // re-asserted on the function.
+    getLogs: ((parameters: GetLogsParameters = {}) =>
+      getAction(
+        client,
+        getLogs,
+        'getLogs',
+      )(parameters)) as PublicActions['getLogs'],
     getNowBlock: (parameters) =>
       getAction(client, getNowBlock, 'getNowBlock')(parameters as never),
     getTransaction: (parameters) =>
@@ -193,11 +214,11 @@ export function publicActions(client: Client): PublicActions {
     readContract: <
       const abi extends Abi | readonly unknown[],
       functionName extends ContractFunctionName<abi, 'pure' | 'view'>,
-      const args extends TronContractFunctionArgs<
+      const args extends ContractFunctionArgs<
         abi,
         'pure' | 'view',
         functionName
-      > = TronContractFunctionArgs<abi, 'pure' | 'view', functionName>,
+      > = ContractFunctionArgs<abi, 'pure' | 'view', functionName>,
     >(
       parameters: ReadContractParameters<abi, functionName, args>,
     ) =>
@@ -211,8 +232,13 @@ export function publicActions(client: Client): PublicActions {
     estimateEnergy: <
       const abi extends Abi | readonly unknown[],
       functionName extends ContractFunctionName<abi, 'nonpayable' | 'payable'>,
+      const args extends ContractFunctionArgs<
+        abi,
+        'nonpayable' | 'payable',
+        functionName
+      > = ContractFunctionArgs<abi, 'nonpayable' | 'payable', functionName>,
     >(
-      parameters: EstimateEnergyParameters<abi, functionName>,
+      parameters: EstimateEnergyParameters<abi, functionName, args>,
     ) =>
       getAction(
         client,
@@ -222,11 +248,11 @@ export function publicActions(client: Client): PublicActions {
     triggerConstantContract: <
       const abi extends Abi | readonly unknown[],
       functionName extends ContractFunctionName<abi>,
-      const args extends TronContractFunctionArgs<
+      const args extends ContractFunctionArgs<
         abi,
         AbiStateMutability,
         functionName
-      > = TronContractFunctionArgs<abi, AbiStateMutability, functionName>,
+      > = ContractFunctionArgs<abi, AbiStateMutability, functionName>,
     >(
       parameters: TriggerConstantContractParameters<abi, functionName, args>,
     ) =>

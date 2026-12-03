@@ -33,12 +33,12 @@ export {
 } from './accounts/privateKeyToAccount.js'
 export { type ToAccountErrorType, toAccount } from './accounts/toAccount.js'
 export type {
-  AccountKey,
   AccountMultiSignFn,
   AccountMultiSignOptions,
   AccountSignMessageParameters,
   AccountSignTypedDataParameters,
   AccountSource,
+  JsonRpcAccount,
   SignableTransaction,
   TronAccount,
   TronCustomAccount,
@@ -55,10 +55,6 @@ export {
   type PrivateKeyToAddressErrorType,
   privateKeyToAddress,
 } from './accounts/utils/privateKeyToAddress.js'
-export {
-  type SignTransactionErrorType,
-  signTransaction,
-} from './accounts/utils/signTransaction.js'
 // Contract facade + read (public) & write (wallet) actions — also available via
 // the `@tronweb3/tviem/actions` subpath.
 export {
@@ -114,8 +110,6 @@ export {
   type GetChainParametersErrorType,
   type GetChainParametersReturnType,
   getChainParameters,
-  getEnergyFee,
-  getTransactionFee,
 } from './actions/public/getChainParameters.js'
 export {
   type BlockTag,
@@ -163,7 +157,6 @@ export {
   triggerConstantContract,
 } from './actions/public/triggerConstantContract.js'
 export {
-  type TransactionReceipt,
   type WaitForTransactionReceiptErrorType,
   type WaitForTransactionReceiptParameters,
   type WaitForTransactionReceiptReturnType,
@@ -386,6 +379,24 @@ export {
   setAccountId,
 } from './actions/wallet/setAccountId.js'
 export {
+  type SignMessageErrorType,
+  type SignMessageParameters,
+  type SignMessageReturnType,
+  signMessage,
+} from './actions/wallet/signMessage.js'
+export {
+  type SignTransactionErrorType,
+  type SignTransactionParameters,
+  type SignTransactionReturnType,
+  signTransaction,
+} from './actions/wallet/signTransaction.js'
+export {
+  type SignTypedDataErrorType,
+  type SignTypedDataParameters,
+  type SignTypedDataReturnType,
+  signTypedData,
+} from './actions/wallet/signTypedData.js'
+export {
   type BuildUndelegateResourceErrorType,
   type BuildUndelegateResourceParameters,
   type BuildUndelegateResourceReturnType,
@@ -537,9 +548,7 @@ export {
 export { mainnet } from './chains/definitions/mainnet.js'
 export { nile } from './chains/definitions/nile.js'
 export { shasta } from './chains/definitions/shasta.js'
-// ---------------------------------------------------------------------------
-// v0.1b — clients / transports / chains
-// ---------------------------------------------------------------------------
+// Clients and transports.
 export {
   type Client,
   type ClientConfig,
@@ -576,7 +585,6 @@ export {
   type HttpTransport,
   type HttpTransportConfig,
   http,
-  normalizeTronError,
   type RequestErrorType,
 } from './clients/transports/http.js'
 export { trxUnits } from './constants/unit.js'
@@ -623,9 +631,9 @@ export {
   type AbiItemAmbiguityErrorType,
   BytesSizeMismatchError,
   type BytesSizeMismatchErrorType,
-  DecodeLogDataMismatch,
+  DecodeLogDataMismatchError,
   type DecodeLogDataMismatchErrorType,
-  DecodeLogTopicsMismatch,
+  DecodeLogTopicsMismatchError,
   type DecodeLogTopicsMismatchErrorType,
   InvalidAbiDecodingTypeError,
   type InvalidAbiDecodingTypeErrorType,
@@ -637,9 +645,13 @@ export {
   type InvalidArrayErrorType,
   InvalidDefinitionTypeError,
   type InvalidDefinitionTypeErrorType,
-  UnsupportedPackedAbiType,
+  UnsupportedPackedAbiTypeError,
   type UnsupportedPackedAbiTypeErrorType,
 } from './errors/abi.js'
+export {
+  InvalidPrivateKeyError,
+  type InvalidPrivateKeyErrorType,
+} from './errors/account.js'
 export {
   InvalidAddressError,
   type InvalidAddressErrorType,
@@ -658,6 +670,8 @@ export {
 export {
   InvalidBytesLengthError,
   type InvalidBytesLengthErrorType,
+  InvalidHashError,
+  type InvalidHashErrorType,
   SizeExceedsPaddingSizeError,
   type SizeExceedsPaddingSizeErrorType,
   SliceOffsetOutOfBoundsError,
@@ -674,8 +688,6 @@ export {
   type InvalidHexValueErrorType,
   MissingHexPrefixError,
   type MissingHexPrefixErrorType,
-  RlpDepthLimitExceededError,
-  type RlpDepthLimitExceededErrorType,
   SizeOverflowError,
   type SizeOverflowErrorType,
   UnsupportedWireTypeError,
@@ -689,6 +701,8 @@ export {
 } from './errors/log.js'
 // TRON node error family (transport-level, error normalization).
 export {
+  NodeResponseMalformedError,
+  type NodeResponseMalformedErrorType,
   TronBroadcastError,
   type TronBroadcastErrorType,
   TronContractValidateError,
@@ -702,6 +716,13 @@ export {
   type UnknownNodeErrorType,
 } from './errors/node.js'
 export {
+  InvalidParameterError,
+  type InvalidParameterErrorType,
+  type InvalidParameterReason,
+  MissingFieldError,
+  type MissingFieldErrorType,
+} from './errors/parameter.js'
+export {
   HttpRequestError,
   type HttpRequestErrorType,
   TimeoutError,
@@ -711,26 +732,38 @@ export {
 export {
   AccountNotFoundError,
   type AccountNotFoundErrorType,
+  AccountTypeNotSupportedError,
+  type AccountTypeNotSupportedErrorType,
+  BlockMismatchError,
+  type BlockMismatchErrorType,
   BlockNotFoundError,
   type BlockNotFoundErrorType,
-  BlockTamperedError,
-  type BlockTamperedErrorType,
-  CallExecutionError,
-  type CallExecutionErrorType,
   ContractFunctionRevertedError,
   type ContractFunctionRevertedErrorType,
   TransactionExpiredError,
   type TransactionExpiredErrorType,
+  TransactionMismatchError,
+  type TransactionMismatchErrorType,
   TransactionRevertedError,
   type TransactionRevertedErrorType,
-  TransactionTamperedError,
-  type TransactionTamperedErrorType,
   TronRpcError,
   type TronRpcErrorType,
+  UserRejectedRequestError,
+  type UserRejectedRequestErrorType,
   WaitForTransactionReceiptTimeoutError,
   type WaitForTransactionReceiptTimeoutErrorType,
 } from './errors/rpc.js'
 export {
+  InvalidSignatureError,
+  type InvalidSignatureErrorType,
+} from './errors/signature.js'
+export {
+  InvalidBlockHeaderError,
+  type InvalidBlockHeaderErrorType,
+  PermissionError,
+  type PermissionErrorType,
+  TransactionIntegrityError,
+  type TransactionIntegrityErrorType,
   UnknownContractTypeError,
   type UnknownContractTypeErrorType,
 } from './errors/transaction.js'
@@ -745,10 +778,14 @@ export {
   type InvalidPrimaryTypeErrorType,
   InvalidStructTypeError,
   type InvalidStructTypeErrorType,
+  TypedDataError,
+  type TypedDataErrorType,
 } from './errors/typedData.js'
 export {
   InvalidDecimalNumberError,
   type InvalidDecimalNumberErrorType,
+  InvalidDecimalsError,
+  type InvalidDecimalsErrorType,
 } from './errors/unit.js'
 export {
   type ParseAccount,
@@ -765,16 +802,12 @@ export type { Block } from './types/block.js'
 export type {
   Chain,
   ChainConfig,
-  ExtendChain,
   TronContract,
   TronNativeCurrency,
   TronRpcEndpoint,
   TronRpcUrls,
 } from './types/chain.js'
 export type {
-  AbiEventParametersToPrimitiveTypes,
-  AbiEventParameterToPrimitiveType,
-  AbiEventTopicToPrimitiveType,
   AbiItem,
   AbiItemArgs,
   AbiItemName,
@@ -786,20 +819,18 @@ export type {
   ContractEventName,
   ContractFunctionArgs,
   ContractFunctionName,
-  ContractFunctionParameters,
   ContractFunctionReturnType,
-  EventDefinition,
   ExtractAbiFunctionForArgs,
   ExtractAbiItem,
   ExtractAbiItemForArgs,
   ExtractAbiItemNames,
-  GetEventArgs,
-  LogTopicType,
-  MaybeAbiEventName,
-  MaybeExtractEventArgsFromAbi,
-  UnionWiden,
-  Widen,
 } from './types/contract.js'
+export type {
+  DecodedEvent,
+  DecodedEventArgs,
+  EventFilterArgs,
+  ParsedEvent,
+} from './types/log.js'
 export type {
   ByteArray,
   CompactSignature,
@@ -809,8 +840,10 @@ export type {
   SignableMessage,
 } from './types/misc.js'
 export type {
+  InternalTransaction,
   TransactionInfo,
   TransactionLog,
+  TransactionResult,
   TransactionStatus,
 } from './types/transaction.js'
 export type {
@@ -936,6 +969,12 @@ export {
   getAbiItem,
 } from './utils/abi/getAbiItem.js'
 export {
+  type ParseEventLogsErrorType,
+  type ParseEventLogsParameters,
+  type ParseEventLogsReturnType,
+  parseEventLogs,
+} from './utils/abi/parseEventLogs.js'
+export {
   type PrepareEncodeFunctionDataErrorType,
   type PrepareEncodeFunctionDataParameters,
   type PrepareEncodeFunctionDataReturnType,
@@ -1034,7 +1073,6 @@ export {
   type BytesToStringErrorType,
   type BytesToStringOpts,
   bytesToBigInt,
-  bytesToBigInt as bytesToBigint,
   bytesToBool,
   bytesToNumber,
   bytesToString,
@@ -1121,21 +1159,14 @@ export {
   type TypedDataTypes,
 } from './utils/signature/hashTypedData.js'
 export {
+  type ParseSignatureErrorType,
+  parseSignature,
   type SerializeSignatureErrorType,
+  type SerializeSignatureParameters,
   type Signature,
   type SignErrorType,
   serializeSignature,
 } from './utils/signature/sign.js'
-export {
-  type SignMessageErrorType,
-  type SignMessageParameters,
-  signMessage,
-} from './utils/signature/signMessage.js'
-export {
-  type SignTypedDataErrorType,
-  type SignTypedDataParameters,
-  signTypedData,
-} from './utils/signature/signTypedData.js'
 export {
   type RecoverMessageAddressErrorType,
   type RecoverMessageAddressParameters,
@@ -1173,7 +1204,6 @@ export {
   type GetTransactionIdErrorType,
   getTransactionId,
 } from './utils/transaction/getTransactionId.js'
-export { int64ToJson } from './utils/transaction/int64.js'
 export {
   type FlexErrorType,
   type FlexInput,
@@ -1189,20 +1219,18 @@ export {
   type RefBlockParams,
 } from './utils/transaction/prepareTransaction.js'
 export {
-  type ContractCodec,
   ContractType,
   type ContractTypeName,
-  contractCodecs,
   contractTypeNameOf,
   contractTypeUrlPrefix,
   type DecodeContractParameterErrorType,
   decodeContractParameter,
-  getContractCodecByType,
-  getContractCodecByTypeUrl,
 } from './utils/transaction/registry.js'
 export {
   type RawContract,
+  type RawContractInput,
   type RawData,
+  type RawDataInput,
   type SerializeRawDataErrorType,
   serializeRawData,
   type ToRawDataHexErrorType,
@@ -1220,48 +1248,99 @@ export {
 } from './utils/transaction/txCheck.js'
 export type {
   AccountCreateContract,
+  AccountCreateContractInput,
   AccountPermissionUpdateContract,
+  AccountPermissionUpdateContractInput,
   AccountUpdateContract,
+  AccountUpdateContractInput,
   AssetIssueContract,
+  AssetIssueContractInput,
   AssetIssueFrozenSupply,
+  AssetIssueFrozenSupplyInput,
   BytesInput,
   CancelAllUnfreezeV2Contract,
+  CancelAllUnfreezeV2ContractInput,
   ClearABIContract,
+  ClearABIContractInput,
   ContractAddressInput,
   ContractMessage,
+  ContractMessageByType,
+  ContractMessageInput,
   CreateSmartContract,
+  CreateSmartContractInput,
   DelegateResourceContract,
+  DelegateResourceContractInput,
+  ExchangeCreateContract,
+  ExchangeCreateContractInput,
+  ExchangeInjectContract,
+  ExchangeInjectContractInput,
+  ExchangeTransactionContract,
+  ExchangeTransactionContractInput,
+  ExchangeWithdrawContract,
+  ExchangeWithdrawContractInput,
   FreezeBalanceContract,
+  FreezeBalanceContractInput,
   FreezeBalanceV2Contract,
+  FreezeBalanceV2ContractInput,
   Int64,
   ParticipateAssetIssueContract,
+  ParticipateAssetIssueContractInput,
   Permission,
   PermissionKey,
+  PermissionKeyInput,
+  PermissionMessageInput,
   ProposalApproveContract,
+  ProposalApproveContractInput,
   ProposalCreateContract,
+  ProposalCreateContractInput,
   ProposalDeleteContract,
+  ProposalDeleteContractInput,
   ProposalParameter,
+  ProposalParameterMessageInput,
   SetAccountIdContract,
+  SetAccountIdContractInput,
   SmartContract,
   SmartContractAbi,
   SmartContractAbiEntry,
+  SmartContractAbiEntryInput,
+  SmartContractAbiInput,
   SmartContractAbiParam,
+  SmartContractAbiParamInput,
+  SmartContractInput,
   TransferAssetContract,
+  TransferAssetContractInput,
   TransferContract,
+  TransferContractInput,
   TriggerSmartContract,
+  TriggerSmartContractInput,
   UnDelegateResourceContract,
+  UnDelegateResourceContractInput,
+  UnfreezeAssetContract,
+  UnfreezeAssetContractInput,
   UnfreezeBalanceContract,
+  UnfreezeBalanceContractInput,
   UnfreezeBalanceV2Contract,
+  UnfreezeBalanceV2ContractInput,
   UpdateAssetContract,
+  UpdateAssetContractInput,
   UpdateBrokerageContract,
+  UpdateBrokerageContractInput,
   UpdateEnergyLimitContract,
+  UpdateEnergyLimitContractInput,
   UpdateSettingContract,
+  UpdateSettingContractInput,
   Vote,
+  VoteInput,
   VoteWitnessContract,
+  VoteWitnessContractInput,
   WithdrawBalanceContract,
+  WithdrawBalanceContractInput,
   WithdrawExpireUnfreezeContract,
+  WithdrawExpireUnfreezeContractInput,
   WitnessCreateContract,
+  WitnessCreateContractInput,
   WitnessUpdateContract,
+  WitnessUpdateContractInput,
 } from './utils/transaction/types.js'
 export {
   AccountTypeName,

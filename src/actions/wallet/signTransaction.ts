@@ -1,8 +1,4 @@
-import type {
-  AccountKey,
-  SignableTransaction,
-  TronAccount,
-} from '../../accounts/types.js'
+import type { SignableTransaction, TronAccount } from '../../accounts/types.js'
 import type { SignTransactionErrorType as SignTransactionErrorType_account } from '../../accounts/utils/signTransaction.js'
 import type { Client } from '../../clients/createClient.js'
 import {
@@ -14,6 +10,15 @@ import {
   type ParseAccountErrorType,
   parseAccount,
 } from '../../types/account.js'
+import type { Address } from '../../types/address.js'
+import {
+  type AssertSignedTransactionErrorType,
+  signWithCheck,
+} from '../utils/assertSignedTransaction.js'
+import {
+  type AssertSigningAccountErrorType,
+  assertSigningAccount,
+} from '../utils/assertSigningAccount.js'
 
 export type SignTransactionParameters = {
   /**
@@ -22,12 +27,14 @@ export type SignTransactionParameters = {
    */
   transaction: SignableTransaction
   /** The signing account (falls back to `client.account`). */
-  account?: TronAccount | AccountKey | undefined
+  account?: TronAccount | Address | undefined
 }
 export type SignTransactionReturnType = SignableTransaction
 
 export type SignTransactionErrorType =
   | AccountNotFoundErrorType
+  | AssertSignedTransactionErrorType
+  | AssertSigningAccountErrorType
   | ParseAccountErrorType
   | SignTransactionErrorType_account
   | ErrorType
@@ -54,5 +61,8 @@ export async function signTransaction(
   const { transaction, account: source = client.account } = parameters
   if (!source) throw new AccountNotFoundError()
   const account = parseAccount(source)
-  return account.signTransaction(transaction)
+  assertSigningAccount(account)
+  return signWithCheck(transaction, (unsigned) =>
+    account.signTransaction(unsigned),
+  )
 }

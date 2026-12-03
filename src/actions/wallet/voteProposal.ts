@@ -1,6 +1,9 @@
-import type { AccountKey, TronAccount } from '../../accounts/types.js'
+import type { TronAccount } from '../../accounts/types.js'
 import type { Client } from '../../clients/createClient.js'
-import { BaseError } from '../../errors/base.js'
+import {
+  InvalidParameterError,
+  type InvalidParameterErrorType,
+} from '../../errors/parameter.js'
 import {
   AccountNotFoundError,
   type AccountNotFoundErrorType,
@@ -10,17 +13,21 @@ import {
   type ParseAccountErrorType,
   parseAccount,
 } from '../../types/account.js'
+import type { Address } from '../../types/address.js'
 import {
   type AddressToHexErrorType,
   addressToHex,
 } from '../../utils/address/addressToHex.js'
-import { int64InputToBigInt } from '../../utils/transaction/int64.js'
+import {
+  type Int64InputToBigIntErrorType,
+  int64InputToBigInt,
+} from '../../utils/transaction/int64.js'
 import {
   ContractType,
   contractTypeUrlPrefix,
 } from '../../utils/transaction/registry.js'
-import type { RawContract } from '../../utils/transaction/serializeRawData.js'
-import type { ProposalApproveContract } from '../../utils/transaction/types.js'
+import type { RawContractInput } from '../../utils/transaction/serializeRawData.js'
+import type { ProposalApproveContractInput } from '../../utils/transaction/types.js'
 import {
   type BuildAndBroadcastErrorType,
   type BuildAndBroadcastReturnType,
@@ -35,8 +42,12 @@ import {
 } from './utils/buildTransaction.js'
 
 export type VoteProposalParameters = {
-  /** The signing (voter) account (falls back to `client.account`). */
-  account?: TronAccount | AccountKey | undefined
+  /**
+   * The owner (voter) account (falls back to `client.account`). Signing needs
+   * a local account; the `build*` form only reads its address, so an
+   * address string works there.
+   */
+  account?: TronAccount | Address | undefined
   /** Id of the proposal to vote on. */
   proposalId: bigint | number
   /**
@@ -57,7 +68,7 @@ export type VoteProposalParameters = {
    */
   expirationMs?: bigint | number | undefined
   /**
-   * Optional memo written to `raw_data.data` (hex or raw bytes). Enters the
+   * Optional memo written to `raw_data.data` (`0x` hex or bytes). Enters the
    * signed bytes; the chain charges a memo fee (`getMemoFee`, 1 TRX on
    * mainnet and Nile) on top of the transaction's normal costs.
    */
@@ -68,8 +79,10 @@ export type VoteProposalReturnType = BuildAndBroadcastReturnType
 export type VoteProposalErrorType =
   | AccountNotFoundErrorType
   | BuildAndBroadcastErrorType
+  | Int64InputToBigIntErrorType
   | ParseAccountErrorType
   | AddressToHexErrorType
+  | InvalidParameterErrorType
   | ErrorType
 
 export type BuildVoteProposalParameters = VoteProposalParameters & {
@@ -81,8 +94,10 @@ export type BuildVoteProposalReturnType = BuildTransactionReturnType
 export type BuildVoteProposalErrorType =
   | AccountNotFoundErrorType
   | BuildTransactionErrorType
+  | Int64InputToBigIntErrorType
   | ParseAccountErrorType
   | AddressToHexErrorType
+  | InvalidParameterErrorType
   | ErrorType
 
 /**
@@ -93,7 +108,7 @@ export type BuildVoteProposalErrorType =
 function assemble(
   client: Client,
   parameters: VoteProposalParameters,
-): { account: TronAccount; contract: RawContract } {
+): { account: TronAccount; contract: RawContractInput } {
   const { proposalId, isApproval } = parameters
 
   // `is_add_approval` is a proto3 bool: absent encodes as `false` = "revoke
@@ -103,10 +118,11 @@ function assemble(
   // The two directions are opposite votes with no safe default, so refuse a
   // non-boolean here, the same way `proposalId` is refused below.
   if (typeof isApproval !== 'boolean')
-    throw new BaseError(
+    throw new InvalidParameterError(
       `Invalid isApproval: expected a boolean (\`true\` adds approval, \`false\` removes it — opposite votes, so there is no default), got ${
         typeof isApproval === 'string' ? `"${isApproval}"` : String(isApproval)
       }.`,
+      { param: 'isApproval', reason: 'type' },
     )
 
   // Resolve the owner/signing account (per-call, else hoisted on the Client).
@@ -114,13 +130,13 @@ function assemble(
   if (!source) throw new AccountNotFoundError()
   const account = parseAccount(source)
 
-  const value: ProposalApproveContract = {
+  const value: ProposalApproveContractInput = {
     owner_address: addressToHex(account.address),
     proposal_id: int64InputToBigInt('proposalId', proposalId),
     is_add_approval: isApproval,
   }
 
-  const contract: RawContract = {
+  const contract: RawContractInput = {
     type: ContractType.ProposalApproveContract,
     parameter: {
       type_url: `${contractTypeUrlPrefix}ProposalApproveContract`,

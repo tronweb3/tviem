@@ -1,11 +1,14 @@
 import type { SignableTransaction } from '../../accounts/types.js'
-import { BaseError, type BaseErrorType } from '../../errors/base.js'
+import {
+  InvalidParameterError,
+  type InvalidParameterErrorType,
+} from '../../errors/parameter.js'
 import type { ErrorType } from '../../errors/utils.js'
 import { bareHex } from '../encoding/bareHex.js'
-import { getTransactionId } from './getTransactionId.js'
-import { type RawData, toRawDataHex } from './serializeRawData.js'
+import { sha256 } from '../hash/sha256.js'
+import { type RawData, serializeRawData } from './serializeRawData.js'
 
-export type TxCheckErrorType = BaseErrorType | ErrorType
+export type TxCheckErrorType = InvalidParameterErrorType | ErrorType
 
 /**
  * Verifies a signable transaction's `raw_data`, `raw_data_hex` and `txID`
@@ -19,9 +22,11 @@ export type TxCheckErrorType = BaseErrorType | ErrorType
  * misuse: a non-object argument (e.g. a legacy `(rawDataHex, txId)` call)
  * throws immediately.
  *
- * The bytes are what a signature covers, so the bytes are authoritative:
- * model content the serializer never encodes (proto3-default field values
- * like `Permission_id: 0`) does not affect the verdict.
+ * `raw_data` is serialized once, and both `raw_data_hex` and `txID` are
+ * compared against those bytes.
+ *
+ * Valid proto3-default field values like `Permission_id: 0` are omitted
+ * from the serialized bytes and do not affect the verdict.
  *
  * @param transaction The transaction to verify (a `SignableTransaction`);
  * hex fields accept bare or `0x`-prefixed hex (lowercase prefix), with hex
@@ -35,10 +40,11 @@ export function txCheck(transaction: {
   raw_data_hex?: string | undefined
 }): transaction is SignableTransaction {
   if (typeof transaction !== 'object' || transaction === null)
-    throw new BaseError(
+    throw new InvalidParameterError(
       `txCheck expects a signable transaction object (\`{ txID, raw_data, raw_data_hex }\`), got ${
         transaction === null ? 'null' : typeof transaction
       }.`,
+      { param: 'transaction', reason: 'type' },
     )
   const { txID, raw_data, raw_data_hex } = transaction
   if (!txID || !raw_data || !raw_data_hex) return false
@@ -49,11 +55,13 @@ export function txCheck(transaction: {
   if (!Array.isArray(raw_data.contract) || raw_data.contract.length === 0)
     return false
   try {
-    const hex = toRawDataHex(raw_data)
-    if (hex === '') return false
+    // One serialization: `raw_data_hex` and `txID` are both compared against
+    // these bytes.
+    const bytes = serializeRawData(raw_data)
+    if (bytes.length === 0) return false
     return (
-      hex === bareHex(raw_data_hex) &&
-      getTransactionId(raw_data) === bareHex(txID)
+      bareHex(bytes) === bareHex(raw_data_hex) &&
+      sha256(bytes, 'hex').slice(2) === bareHex(txID)
     )
   } catch {
     return false

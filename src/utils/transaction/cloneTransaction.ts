@@ -1,13 +1,16 @@
-import { BaseError, type BaseErrorType } from '../../errors/base.js'
+import {
+  InvalidParameterError,
+  type InvalidParameterErrorType,
+} from '../../errors/parameter.js'
 import type { ErrorType } from '../../errors/utils.js'
 
-export type CloneTransactionErrorType = BaseErrorType | ErrorType
+export type CloneTransactionErrorType = InvalidParameterErrorType | ErrorType
 
 /**
- * Transactions nest shallowly (a contract message stays under ~10 levels);
- * anything deeper is hostile or broken. A getter can mint a fresh object on
- * every read, so cycle detection alone cannot bound the recursion — the
- * depth cap does.
+ * Maximum nesting depth of a cloned transaction. Transactions nest shallowly
+ * (a contract message stays under ~10 levels). A getter can return a new
+ * object on every read, so the recursion is bounded by this depth as well as
+ * by cycle detection.
  */
 const maxDepth = 64
 
@@ -22,16 +25,23 @@ const maxDepth = 64
  */
 const maxValues = 1_000_000
 
+/** The root of every path quoted in an error message. */
+const rootLabel = 'transaction'
+
+/** `path` re-rooted at `name`, the parameter the cloned value was passed as. */
+function paramAt(path: string, name: string): string {
+  return `${name}${path.slice(rootLabel.length)}`
+}
+
 /**
  * Deep-copies a transaction into plain data, reading every own enumerable
  * string-keyed property exactly once. This is the snapshot every signing
- * path takes BEFORE verifying anything: a getter or `Proxy` could otherwise
- * answer the integrity check (`txCheck`) with honest values and the signing
- * read with different ones — a check-versus-use swap that turns the guarded
- * path into blind signing. Whatever value the single read captures here is
- * the one both checked and signed.
+ * path takes before verifying anything, so the integrity check (`txCheck`)
+ * and the signing step read the same values even when the input uses
+ * getters or a `Proxy`. The value captured here is the one both checked and
+ * signed.
  *
- * The copy is hardened accordingly:
+ * The copy works as follows:
  * - accessors are evaluated once and pinned as plain, writable data
  *   properties — the clone carries no getters, setters or `Proxy` traps;
  * - an own `__proto__` key is copied as an ordinary data property (via
@@ -44,20 +54,26 @@ const maxValues = 1_000_000
  * - a `function` or `symbol` value throws — a signable transaction is data
  *   only, and live code must not ride along into the signed result;
  * - a circular reference throws, and nesting past a fixed depth cap throws
- *   (a getter can defeat cycle detection by minting fresh objects), so
- *   hostile shapes fail loudly instead of overflowing the stack;
+ *   (a getter can return a new object on every read, which cycle detection
+ *   alone does not catch);
  * - the total number of values copied is capped as well: a shared subtree is
  *   duplicated, never aliased, so a small DAG can expand exponentially inside
  *   the depth cap — it throws instead of exhausting memory.
  *
  * @param transaction The transaction (or any plain-data value) to snapshot.
+ * @param name The parameter the value was passed as. A thrown error's `param`
+ * is the path of the refused value below it (e.g. `transaction.raw_data.data`),
+ * or the name alone when the value is refused as a whole. Defaults to
+ * `'transaction'`.
  * @returns A structurally equal copy sharing no references with the input.
  */
 export function cloneTransaction<transaction>(
   transaction: transaction,
+  name = rootLabel,
 ): transaction {
-  return cloneValue(transaction, 'transaction', new WeakSet(), 0, {
+  return cloneValue(transaction, rootLabel, new WeakSet(), 0, {
     values: 0,
+    name,
   }) as transaction
 }
 
@@ -66,19 +82,21 @@ function cloneValue(
   path: string,
   stack: WeakSet<object>,
   depth: number,
-  copied: { values: number },
+  copied: { values: number; name: string },
 ): unknown {
   // Counted per value, leaves included, so a huge (or merely claimed — a
   // sparse array's `length`) flat container is bounded the same way.
   if (++copied.values > maxValues)
-    throw new BaseError(
+    throw new InvalidParameterError(
       `Cannot clone the transaction: too large — more than ${maxValues} values (reached at \`${path}\`). A shared or generated subtree is likely being duplicated.`,
+      { param: copied.name, reason: 'range' },
     )
 
   if (value === null || typeof value !== 'object') {
     if (typeof value === 'function' || typeof value === 'symbol')
-      throw new BaseError(
+      throw new InvalidParameterError(
         `Cannot clone the transaction: \`${path}\` is a ${typeof value}, but a signable transaction must be plain data.`,
+        { param: paramAt(path, copied.name), reason: 'type' },
       )
     return value
   }
@@ -96,24 +114,27 @@ function cloneValue(
   if (ArrayBuffer.isView(value)) {
     const tagged = Object.prototype.toString.call(value).slice(8, -1)
     if (tagged === 'Uint8Array') return new Uint8Array(value as Uint8Array)
-    throw new BaseError(
+    throw new InvalidParameterError(
       `Cannot clone the transaction: \`${path}\` is a ${tagged}; binary data must be a Uint8Array.`,
+      { param: paramAt(path, copied.name), reason: 'type' },
     )
   }
 
   if (depth >= maxDepth)
-    throw new BaseError(
+    throw new InvalidParameterError(
       `Cannot clone the transaction: nesting at \`${path}\` exceeds ${maxDepth} levels.`,
+      { param: paramAt(path, copied.name), reason: 'range' },
     )
   if (stack.has(value))
-    throw new BaseError(
+    throw new InvalidParameterError(
       `Cannot clone the transaction: circular reference at \`${path}\`.`,
+      { param: paramAt(path, copied.name), reason: 'format' },
     )
   stack.add(value)
 
   try {
     if (Array.isArray(value)) {
-      // Read `length` once; hostile index getters are pinned per element.
+      // Read `length` once, and each element once.
       const length = value.length
       const clone = new Array(length)
       for (let i = 0; i < length; i++)

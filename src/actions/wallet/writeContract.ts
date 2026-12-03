@@ -1,5 +1,5 @@
 import type { Abi, AbiFunction, ExtractAbiFunction } from 'abitype'
-import type { AccountKey, TronAccount } from '../../accounts/types.js'
+import type { TronAccount } from '../../accounts/types.js'
 import type { Client } from '../../clients/createClient.js'
 import { defaultFeeLimit } from '../../constants/transaction.js'
 import {
@@ -12,7 +12,15 @@ import {
   parseAccount,
 } from '../../types/account.js'
 import type { Address } from '../../types/address.js'
-import type { ContractFunctionName } from '../../types/contract.js'
+import type {
+  CallValue,
+  CallValueOptions,
+  ContractFunctionArgs,
+  ContractFunctionName,
+  IsAbiFunctionPayable,
+  IsContractFunctionPayable,
+} from '../../types/contract.js'
+import type { IsUnion } from '../../types/utils.js'
 import type { TronAbiParametersToPrimitiveTypes } from '../../utils/abi/encodeAbiParameters.js'
 import {
   type EncodeFunctionDataErrorType,
@@ -26,8 +34,8 @@ import {
   ContractType,
   contractTypeUrlPrefix,
 } from '../../utils/transaction/registry.js'
-import type { RawContract } from '../../utils/transaction/serializeRawData.js'
-import type { TriggerSmartContract } from '../../utils/transaction/types.js'
+import type { RawContractInput } from '../../utils/transaction/serializeRawData.js'
+import type { TriggerSmartContractInput } from '../../utils/transaction/types.js'
 import {
   type BuildAndBroadcastErrorType,
   type BuildAndBroadcastReturnType,
@@ -47,6 +55,11 @@ export type WriteContractParameters<
     abi,
     'nonpayable' | 'payable'
   > = ContractFunctionName<abi, 'nonpayable' | 'payable'>,
+  args extends ContractFunctionArgs<
+    abi,
+    'nonpayable' | 'payable',
+    functionName
+  > = ContractFunctionArgs<abi, 'nonpayable' | 'payable', functionName>,
   ///
   allFunctionNames = ContractFunctionName<abi, 'nonpayable' | 'payable'>,
   abiFunction extends AbiFunction = abi extends Abi
@@ -57,9 +70,25 @@ export type WriteContractParameters<
   allArgs = [abiFunction] extends [never]
     ? readonly unknown[]
     : TronAbiParametersToPrimitiveTypes<abiFunction['inputs'], 'inputs'>,
+  // Whether `functionName` names several overloads.
+  overloaded extends boolean = [abiFunction] extends [never]
+    ? false
+    : IsUnion<abiFunction>,
+  // Whether the function `args` select is `payable`: the call value options
+  // below take a value only then.
+  payable extends boolean = IsContractFunctionPayable<
+    abi,
+    'nonpayable' | 'payable',
+    functionName,
+    args
+  >,
 > = {
-  /** The signing account (falls back to `client.account`). */
-  account?: TronAccount | AccountKey | undefined
+  /**
+   * The owner account (falls back to `client.account`). Signing needs
+   * a local account; the `build*` form only reads its address, so an
+   * address string works there.
+   */
+  account?: TronAccount | Address | undefined
   /** The contract's Base58Check address. */
   address: Address
   /** The contract ABI. */
@@ -70,12 +99,21 @@ export type WriteContractParameters<
     | (functionName extends allFunctionNames ? functionName : never) // infer value
   /** Fee limit (in SUN) written into `raw_data` (defaults to `defaultFeeLimit`). */
   feeLimit?: bigint | undefined
-  /** TRX value (in SUN) to attach to the call. */
-  callValue?: bigint | undefined
-  /** TRC10 amount sent with the call (`call_token_value`). */
-  callTokenValue?: bigint | undefined
-  /** TRC10 token id (`TriggerSmartContract.token_id`). */
-  tokenId?: bigint | undefined
+  /**
+   * TRX value (in SUN) to attach to the call. Takes a value when the function
+   * is `payable`.
+   */
+  callValue?: CallValue<payable> | undefined
+  /**
+   * TRC10 amount sent with the call (`call_token_value`). Takes a value when
+   * the function is `payable`.
+   */
+  callTokenValue?: CallValue<payable> | undefined
+  /**
+   * TRC10 token id (`TriggerSmartContract.token_id`). Takes a value when the
+   * function is `payable`.
+   */
+  tokenId?: CallValue<payable> | undefined
   /**
    * A pre-derived TaPoS + timing header. When supplied the transaction is built
    * fully offline against it; otherwise it is derived from the latest block.
@@ -89,19 +127,32 @@ export type WriteContractParameters<
    */
   expirationMs?: bigint | number | undefined
   /**
-   * Optional memo written to `raw_data.data` (hex or raw bytes). Enters the
+   * Optional memo written to `raw_data.data` (`0x` hex or bytes). Enters the
    * signed bytes; the chain charges a memo fee (`getMemoFee`, 1 TRX on
    * mainnet and Nile) on top of the transaction's normal costs.
    */
   memo?: MemoInput | undefined
 } & (readonly [] extends allArgs
-  ? {
-      /** The function arguments. */
-      args?: allArgs | undefined
-    }
+  ? overloaded extends true
+    ? // An overloaded name with an overload without inputs. A call without
+      // `args` selects that overload, and takes its call value options; a call
+      // with `args` captures the tuple so the overloads narrow by it.
+        | ({
+            /** The function arguments. */
+            args?: readonly [] | undefined
+          } & CallValueOptions<IsAbiFunctionPayable<abiFunction, readonly []>>)
+        | {
+            /** The function arguments. */
+            args: args
+          }
+    : {
+        /** The function arguments. */
+        args?: allArgs | undefined
+      }
   : {
       /** The function arguments. */
-      args: allArgs
+      // captures the literal tuple so overloads narrow by their args
+      args: overloaded extends true ? args : allArgs
     })
 export type WriteContractReturnType = BuildAndBroadcastReturnType
 
@@ -119,7 +170,12 @@ export type BuildWriteContractParameters<
     abi,
     'nonpayable' | 'payable'
   > = ContractFunctionName<abi, 'nonpayable' | 'payable'>,
-> = WriteContractParameters<abi, functionName> & {
+  args extends ContractFunctionArgs<
+    abi,
+    'nonpayable' | 'payable',
+    functionName
+  > = ContractFunctionArgs<abi, 'nonpayable' | 'payable', functionName>,
+> = WriteContractParameters<abi, functionName, args> & {
   /** Multi-sig permission id (`Contract.Permission_id`). */
   permissionId?: number | undefined
 }
@@ -137,7 +193,7 @@ export type BuildWriteContractErrorType =
 function assemble(
   client: Client,
   parameters: WriteContractParameters,
-): { account: TronAccount; contract: RawContract; feeLimit: bigint } {
+): { account: TronAccount; contract: RawContractInput; feeLimit: bigint } {
   const {
     abi,
     address,
@@ -160,7 +216,7 @@ function assemble(
   const data = encodeFunctionData({ abi, functionName, args })
 
   // ② build the TriggerSmartContract (addresses enter the body as 41-hex).
-  const value: TriggerSmartContract = {
+  const value: TriggerSmartContractInput = {
     owner_address: addressToHex(account.address),
     contract_address: addressToHex(address),
     data,
@@ -169,7 +225,7 @@ function assemble(
   if (callTokenValue !== undefined) value.call_token_value = callTokenValue
   if (tokenId !== undefined) value.token_id = tokenId
 
-  const contract: RawContract = {
+  const contract: RawContractInput = {
     type: ContractType.TriggerSmartContract,
     parameter: {
       type_url: `${contractTypeUrlPrefix}TriggerSmartContract`,
@@ -197,9 +253,14 @@ function assemble(
 export async function buildWriteContract<
   const abi extends Abi | readonly unknown[],
   functionName extends ContractFunctionName<abi, 'nonpayable' | 'payable'>,
+  const args extends ContractFunctionArgs<
+    abi,
+    'nonpayable' | 'payable',
+    functionName
+  > = ContractFunctionArgs<abi, 'nonpayable' | 'payable', functionName>,
 >(
   client: Client,
-  parameters: BuildWriteContractParameters<abi, functionName>,
+  parameters: BuildWriteContractParameters<abi, functionName, args>,
 ): Promise<BuildWriteContractReturnType> {
   const parameters_ = parameters as BuildWriteContractParameters
   const { contract, feeLimit } = assemble(client, parameters_)
@@ -234,9 +295,14 @@ export async function buildWriteContract<
 export async function writeContract<
   const abi extends Abi | readonly unknown[],
   functionName extends ContractFunctionName<abi, 'nonpayable' | 'payable'>,
+  const args extends ContractFunctionArgs<
+    abi,
+    'nonpayable' | 'payable',
+    functionName
+  > = ContractFunctionArgs<abi, 'nonpayable' | 'payable', functionName>,
 >(
   client: Client,
-  parameters: WriteContractParameters<abi, functionName>,
+  parameters: WriteContractParameters<abi, functionName, args>,
 ): Promise<WriteContractReturnType> {
   const parameters_ = parameters as WriteContractParameters
   const { account, contract, feeLimit } = assemble(client, parameters_)

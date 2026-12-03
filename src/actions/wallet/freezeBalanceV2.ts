@@ -1,4 +1,4 @@
-import type { AccountKey, TronAccount } from '../../accounts/types.js'
+import type { TronAccount } from '../../accounts/types.js'
 import type { Client } from '../../clients/createClient.js'
 import {
   AccountNotFoundError,
@@ -9,6 +9,7 @@ import {
   type ParseAccountErrorType,
   parseAccount,
 } from '../../types/account.js'
+import type { Address } from '../../types/address.js'
 import {
   type AddressToHexErrorType,
   addressToHex,
@@ -17,7 +18,7 @@ import {
   ContractType,
   contractTypeUrlPrefix,
 } from '../../utils/transaction/registry.js'
-import type { RawContract } from '../../utils/transaction/serializeRawData.js'
+import type { RawContractInput } from '../../utils/transaction/serializeRawData.js'
 import {
   type ResourceCodeOfErrorType,
   resourceCodeOf,
@@ -39,8 +40,12 @@ import {
 export type StakeResource = 'BANDWIDTH' | 'ENERGY'
 
 export type FreezeBalanceV2Parameters = {
-  /** The signing account (falls back to `client.account`). */
-  account?: TronAccount | AccountKey | undefined
+  /**
+   * The owner account (falls back to `client.account`). Signing needs
+   * a local account; the `build*` form only reads its address, so an
+   * address string works there.
+   */
+  account?: TronAccount | Address | undefined
   /** Amount to freeze, in SUN. */
   frozenBalance: bigint
   /** Resource obtained by freezing. */
@@ -58,7 +63,7 @@ export type FreezeBalanceV2Parameters = {
    */
   expirationMs?: bigint | number | undefined
   /**
-   * Optional memo written to `raw_data.data` (hex or raw bytes). Enters the
+   * Optional memo written to `raw_data.data` (`0x` hex or bytes). Enters the
    * signed bytes; the chain charges a memo fee (`getMemoFee`, 1 TRX on
    * mainnet and Nile) on top of the transaction's normal costs.
    */
@@ -92,7 +97,7 @@ export type BuildFreezeBalanceV2ErrorType =
 function assemble(
   client: Client,
   parameters: FreezeBalanceV2Parameters,
-): { account: TronAccount; contract: RawContract } {
+): { account: TronAccount; contract: RawContractInput } {
   const { frozenBalance, resource } = parameters
 
   // Resolve the owner/signing account (per-call, else hoisted on the Client).
@@ -101,7 +106,7 @@ function assemble(
   const account = parseAccount(source)
 
   // Build the FreezeBalanceV2Contract (addresses enter the body as 41-hex).
-  const contract: RawContract = {
+  const contract: RawContractInput = {
     type: ContractType.FreezeBalanceV2Contract,
     parameter: {
       type_url: `${contractTypeUrlPrefix}FreezeBalanceV2Contract`,

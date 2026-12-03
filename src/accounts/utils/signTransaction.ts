@@ -1,4 +1,7 @@
-import { BaseError, type BaseErrorType } from '../../errors/base.js'
+import {
+  TransactionIntegrityError,
+  type TransactionIntegrityErrorType,
+} from '../../errors/transaction.js'
 import type { ErrorType } from '../../errors/utils.js'
 import type { AddressInput } from '../../types/address.js'
 import type { Hex } from '../../types/misc.js'
@@ -38,14 +41,16 @@ export type SignTransactionParameters = {
   transaction: SignableTransaction
   /** The secp256k1 private key, as `0x`-prefixed or bare hex. */
   privateKey: Hex | string
+}
+
+/** @internal Parameters of {@link signTransactionAs}. */
+export type SignTransactionAsParameters = SignTransactionParameters & {
   /**
-   * The address the `owner_address` guard compares against — the signing
-   * account by default (derived from `privateKey`). Supplying a different
-   * address relaxes the guard (trusted input): `multiSign` passes the
-   * transaction's own `owner_address` here, behind its permission
+   * The address the `owner_address` guard compares against. `multiSign`
+   * passes the transaction's own `owner_address`, after its permission
    * validations, so a non-owner co-signer can sign.
    */
-  address?: AddressInput | undefined
+  address: AddressInput
 }
 
 export type SignTransactionErrorType =
@@ -56,7 +61,7 @@ export type SignTransactionErrorType =
   | IsAddressEqualErrorType
   | AddressToHexErrorType
   | SignErrorType
-  | BaseErrorType
+  | TransactionIntegrityErrorType
   | ErrorType
 
 /**
@@ -65,9 +70,8 @@ export type SignTransactionErrorType =
  * synchronous and deterministic (RFC 6979, low-`s`, no extra entropy).
  *
  * Before anything else the transaction is snapshotted into plain data
- * ({@link cloneTransaction}), each property read exactly once — so a getter
- * or `Proxy` on the caller's object cannot show the integrity check one
- * value and the signing read another (check-versus-use). All guards below
+ * ({@link cloneTransaction}), each property read exactly once, so the
+ * integrity check and the signing step see the same values. All guards below
  * run on that copy, and the returned transaction shares no references with
  * the input.
  *
@@ -81,47 +85,71 @@ export type SignTransactionErrorType =
  * 1. The transaction must pass {@link txCheck}: `txID`, `raw_data` and
  *    `raw_data_hex` are all present and mutually consistent — `raw_data`
  *    serializes to exactly the `raw_data_hex` bytes, whose SHA-256
- *    ({@link getTransactionId}) is `txID` — otherwise it throws. This
- *    refuses blind signing (a digest without its content) and any `txID` or
- *    JSON that does not match the bytes; a node-supplied `txID` is
+ *    ({@link getTransactionId}) is `txID` — otherwise it throws. A digest
+ *    without its content, or a `txID` or JSON that does not match the bytes,
+ *    is not signed; a node-supplied `txID` is
  *    recomputed and compared, never adopted as-is. Partial forms do not
  *    sign — build the full triple first (`buildTransaction` does).
- * 2. The first contract's `owner_address` must equal `address` — the
- *    signing account, unless the caller supplied one — otherwise it throws.
- *    A contract whose owner cannot be read is refused. Non-owner co-signing
- *    goes through the `multiSign` action,
- *    which satisfies this guard via the `address` parameter after its own
- *    permission validations.
+ * 2. The first contract's `owner_address` must equal the signing account's
+ *    address — otherwise it throws. A contract whose owner cannot be read is
+ *    refused. Non-owner co-signing goes through `multiSign`, which runs its
+ *    permission validations and then signs via {@link signTransactionAs}.
  * 3. If this key's signature is already present it is not appended twice
  *    (compared by bytes — `0x`-prefix- and case-insensitive — since a
  *    duplicate signer would fail broadcast).
  *
- * @param parameters Transaction, private key, optional expected address.
+ * @param parameters Transaction and private key.
  * @returns A new {@link SignableTransaction} — the verified
  * `txID`/`raw_data`/`raw_data_hex` unchanged, with this signature appended.
  */
 export function signTransaction(
   parameters: SignTransactionParameters,
 ): SignableTransaction {
-  const { privateKey } = parameters
-  // Snapshot before ANY read is trusted: a getter/Proxy on the caller's
-  // object could otherwise answer txCheck with honest values and the signing
-  // read with different ones (check-versus-use), turning the guarded path
-  // into blind signing. Every guard below runs on this plain copy.
+  const { transaction, privateKey } = parameters
+  return signTransactionAs({
+    transaction,
+    privateKey,
+    address: privateKeyToAddress(privateKey),
+  })
+}
+
+/**
+ * {@link signTransaction} with the `owner_address` guard compared against a
+ * caller-supplied `address` instead of the key's own. Not exported from the
+ * package entries: `multiSign` uses it after validating the permission, and a
+ * key-backed account uses it with its own address.
+ *
+ * @internal
+ */
+export function signTransactionAs(
+  parameters: SignTransactionAsParameters,
+): SignableTransaction {
+  const { privateKey, address } = parameters
+  // Snapshot first, so txCheck and the signing step read the same values
+  // even when the input uses getters or a Proxy. Every guard below runs on
+  // this plain copy.
   const transaction = cloneTransaction(parameters.transaction)
-  const address = parameters.address ?? privateKeyToAddress(privateKey)
 
   if (!txCheck(transaction))
-    throw new BaseError('The transaction failed its integrity check (txCheck).')
-
-  const { raw_data, txID } = transaction
-  const owner = (raw_data.contract[0]?.parameter.value as any).owner_address
-  if (owner === undefined || !isAddressEqual(addressToHex(owner), address))
-    throw new BaseError(
-      `The transaction's owner_address does not match the signing account (${address}).`,
+    throw new TransactionIntegrityError(
+      'The transaction failed its integrity check (txCheck).',
     )
 
-  const sig = sign({ hash: `0x${bareHex(txID)}`, privateKey }).hex
+  const { raw_data, txID } = transaction
+  const value = raw_data.contract[0]?.parameter.value
+  const owner = typeof value === 'object' ? value.owner_address : undefined
+  if (
+    owner === undefined ||
+    !isAddressEqual(addressToHex(owner as AddressInput), address)
+  )
+    throw new TransactionIntegrityError(
+      `The transaction's owner_address does not match the signing account (${address}).`,
+      { field: 'owner_address' },
+    )
+
+  const sig = bareHex(
+    sign({ hash: `0x${bareHex(txID)}`, privateKey, to: 'hex' }),
+  )
   const existing = transaction.signature ?? []
   // Compare by bytes, not by string: `sig` is bare lowercase hex, so an
   // existing entry in `0x`-prefixed or upper-case form is the SAME signature

@@ -1,8 +1,9 @@
 import { expect, test } from 'vitest'
 import { createPublicClient } from '../../../src/clients/createPublicClient.js'
+import { InvalidParameterError } from '../../../src/errors/parameter.js'
 import {
+  BlockMismatchError,
   BlockNotFoundError,
-  BlockTamperedError,
   TronRpcError,
 } from '../../../src/errors/rpc.js'
 import {
@@ -102,6 +103,69 @@ test('getBlock rejects negative, fractional, NaN and infinite block numbers', as
   expect(calls).toEqual([])
 })
 
+test('getBlock reports an invalid block number as an InvalidParameterError', async () => {
+  const { transport } = createMockTransport({ responses: {} })
+  const client = createPublicClient({ transport })
+
+  const err = (await client
+    .getBlock({ blockNumber: -1 })
+    .catch((e) => e)) as InvalidParameterError
+  expect(err).toBeInstanceOf(InvalidParameterError)
+  expect(err.name).toBe('InvalidParameterError')
+  expect(err.param).toBe('blockNumber')
+  expect(err.reason).toBe('range')
+  expect(err.shortMessage).toBe(
+    'Invalid blockNumber: -1. Expected a non-negative safe-integer block height.',
+  )
+})
+
+test('getBlock rejects a null block number without calling the node', async () => {
+  // The node would answer a request for height 0 with the genesis block.
+  const { transport, calls } = createMockTransport({
+    responses: {
+      getblockbynum: {
+        response: {
+          blockID:
+            '00000000000000001ebf88508a03865c71d452e25f4d51194196a1d22b6653dc',
+          block_header: { raw_data: {} },
+        },
+      },
+    },
+  })
+  const client = createPublicClient({ transport })
+
+  const err = (await client
+    .getBlock({ blockNumber: null as never })
+    .catch((e) => e)) as InvalidParameterError
+  expect(err).toBeInstanceOf(InvalidParameterError)
+  expect(err.param).toBe('blockNumber')
+  expect(err.reason).toBe('type')
+  expect(err.shortMessage).toBe(
+    'Invalid blockNumber: null. Expected a non-negative safe-integer block height.',
+  )
+  expect(calls).toEqual([])
+})
+
+test('getBlock requests height 0 for the numbers 0 and 0n', async () => {
+  for (const blockNumber of [0, 0n]) {
+    const { transport, bodyOf } = createMockTransport({
+      responses: {
+        getblockbynum: {
+          response: {
+            blockID:
+              '00000000000000001ebf88508a03865c71d452e25f4d51194196a1d22b6653dc',
+            block_header: { raw_data: {} },
+          },
+        },
+      },
+    })
+    const client = createPublicClient({ transport })
+    const block = await client.getBlock({ blockNumber })
+    expect(bodyOf('getblockbynum')).toEqual({ num: 0 })
+    expect(block.number).toBe(0n)
+  }
+})
+
 test('getBlock rejects block numbers above MAX_SAFE_INTEGER without calling the node', async () => {
   const { transport, calls } = createMockTransport({
     responses: { getblockbynum: { response: rpc('getblockbynum') } },
@@ -179,7 +243,7 @@ test('getBlock rejects a block at a different height than the requested one', as
   })
   const client = createPublicClient({ transport })
   await expect(client.getBlock({ blockNumber: 99n })).rejects.toBeInstanceOf(
-    BlockTamperedError,
+    BlockMismatchError,
   )
 })
 

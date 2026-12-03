@@ -1,4 +1,4 @@
-import type { AccountKey, TronAccount } from '../../accounts/types.js'
+import type { TronAccount } from '../../accounts/types.js'
 import type { Client } from '../../clients/createClient.js'
 import {
   AccountNotFoundError,
@@ -18,7 +18,7 @@ import {
   ContractType,
   contractTypeUrlPrefix,
 } from '../../utils/transaction/registry.js'
-import type { RawContract } from '../../utils/transaction/serializeRawData.js'
+import type { RawContractInput } from '../../utils/transaction/serializeRawData.js'
 import {
   type BuildAndBroadcastErrorType,
   type BuildAndBroadcastReturnType,
@@ -33,14 +33,18 @@ import {
 } from './utils/buildTransaction.js'
 
 export type SendTrxParameters = {
-  /** The signing account (falls back to `client.account`). */
-  account?: TronAccount | AccountKey | undefined
+  /**
+   * The owner account (falls back to `client.account`). Signing needs
+   * a local account; the `build*` form only reads its address, so an
+   * address string works there.
+   */
+  account?: TronAccount | Address | undefined
   /** Recipient Base58Check address. */
   to: Address
   /** Amount to send, in SUN. */
   amount: bigint
   /**
-   * Optional memo written to `raw_data.data` (hex or raw bytes). Enters the
+   * Optional memo written to `raw_data.data` (`0x` hex or bytes). Enters the
    * signed bytes; the chain charges a memo fee (`getMemoFee`, 1 TRX on
    * mainnet and Nile) on top of the transfer's normal costs.
    */
@@ -87,7 +91,7 @@ export type BuildSendTrxErrorType =
 function assemble(
   client: Client,
   parameters: SendTrxParameters,
-): { account: TronAccount; contract: RawContract } {
+): { account: TronAccount; contract: RawContractInput } {
   const { to, amount } = parameters
 
   // Resolve the owner/signing account (per-call, else hoisted on the Client).
@@ -96,7 +100,7 @@ function assemble(
   const account = parseAccount(source)
 
   // Build the TransferContract (addresses enter the body as 41-hex).
-  const contract: RawContract = {
+  const contract: RawContractInput = {
     type: ContractType.TransferContract,
     parameter: {
       type_url: `${contractTypeUrlPrefix}TransferContract`,

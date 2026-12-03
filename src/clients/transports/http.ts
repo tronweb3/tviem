@@ -34,9 +34,8 @@ export type HttpTransportConfig = {
   fetchFn?: typeof fetch | undefined
   /**
    * Extra request options passed to `fetch` (merged; headers are extended).
-   * `redirect` defaults to `'error'` so a cross-origin 30x cannot receive
-   * the `TRON-PRO-API-KEY` header; passing `redirect: 'follow'` is a
-   * security opt-in.
+   * `redirect` defaults to `'error'`, so a 30x response is not followed;
+   * pass `redirect: 'follow'` to follow redirects.
    */
   fetchOptions?: Omit<RequestInit, 'body' | 'method' | 'signal'> | undefined
   /** The key of the HTTP transport. */
@@ -49,7 +48,11 @@ export type HttpTransportConfig = {
    * (public TronGrid hosts serve `/wallet` and `/v1` alike).
    */
   eventUrl?: string | undefined
-  /** Return the raw node body without error normalization. */
+  /**
+   * Return the node's response body as received, without error
+   * normalization. The built-in actions read normalized responses; this
+   * option is for calling `client.request` directly.
+   */
   raw?: boolean | undefined
   /** The max number of times to retry. Defaults to `0` (no retries). */
   retryCount?: TransportConfig['retryCount'] | undefined
@@ -67,9 +70,16 @@ export type HttpTransportConfig = {
 export type HttpTransport = Transport<
   'http',
   {
+    /** FullNode base URL, as configured. */
     fullUrl: string
+    /** SolidityNode base URL, as configured. */
     solidityUrl: string
+    /** Event index base URL, as configured. */
     eventUrl: string
+    /**
+     * The fetch options shared by every node. An `Authorization` header
+     * derived from a node URL's credentials is not part of them.
+     */
     fetchOptions?: HttpTransportConfig['fetchOptions'] | undefined
   }
 >
@@ -77,10 +87,46 @@ export type HttpTransport = Transport<
 /** Resolves a request's absolute URL from a node base, role and path. */
 function resolveUrl(base: string, node: TronNode, path: string): string {
   const b = base.replace(/\/+$/, '')
-  // A leading `/` is a host-root absolute escape (e.g. `/jsonrpc`, `/v1/*`).
+  // A leading `/` skips the node prefix and keeps the base URL's path.
   if (path.startsWith('/')) return `${b}${path}`
   const prefix = node === 'solidity' ? '/walletsolidity/' : '/wallet/'
   return `${b}${prefix}${path}`
+}
+
+/** Percent-decodes a URL user name or password; text that does not decode is used as written. */
+function decodeCredential(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+/**
+ * Splits Basic credentials out of a node URL (`https://user:password@host`):
+ * returns the URL without them and the matching `Authorization` header value
+ * (the credentials as UTF-8, base64-encoded). A URL without credentials, or
+ * one that does not parse, is returned as given.
+ */
+function parseUrl(url_: string): {
+  url: string
+  authorization?: string | undefined
+} {
+  let url: URL
+  try {
+    url = new URL(url_)
+  } catch {
+    return { url: url_ }
+  }
+  if (!url.username && !url.password) return { url: url_ }
+  const credentials = new TextEncoder().encode(
+    `${decodeCredential(url.username)}:${decodeCredential(url.password)}`,
+  )
+  let binary = ''
+  for (const byte of credentials) binary += String.fromCharCode(byte)
+  url.username = ''
+  url.password = ''
+  return { url: url.toString(), authorization: `Basic ${btoa(binary)}` }
 }
 
 /** Whether `JSON.parse` exposes the raw source text to its reviver (V8). */
@@ -138,10 +184,16 @@ function isSuccessCode(code: unknown): boolean {
   return code === 'SUCCESS' || code === 0 || code === '0' || code === 200
 }
 
+/** Whether a request path names one of the full node's broadcast endpoints. */
+function isBroadcastPath(path: string): boolean {
+  const endpoint = path.split('?')[0]!.split('/').filter(Boolean).pop()
+  return endpoint === 'broadcasttransaction' || endpoint === 'broadcasthex'
+}
+
 /**
  * Everything a `client.request` round-trip can throw: the HTTP layer
  * (network failure, timeout) plus the four documented TRON node error
- * shapes surfaced by {@link normalizeTronError}. The building block for
+ * shapes the transport throws for a response body. The building block for
  * per-action `XxxErrorType` unions.
  */
 export type RequestErrorType =
@@ -189,8 +241,16 @@ export function normalizeTronError(
       response: body,
     })
 
-  // Form 3: { result: false, code } — broadcast rejection.
-  if (b.result === false && b.code)
+  // Form 3: { result: false, code } — broadcast rejection. java-tron's JSON
+  // rendering leaves out a `false` result (proto3 default), so on a broadcast
+  // endpoint the body is `{ code, txid, message }` with no `result` key.
+  if (
+    b.code &&
+    (b.result === false ||
+      (b.result === undefined &&
+        !isSuccessCode(b.code) &&
+        isBroadcastPath(path)))
+  )
     throw new TronBroadcastError(decodeNodeMessage(b.message), {
       code: String(b.code),
       txid: typeof b.txid === 'string' ? b.txid : undefined,
@@ -217,6 +277,11 @@ export function normalizeTronError(
  *
  * Each node role resolves its base URL as `config.<role>Url` → the explicit
  * `url` → the chain's host for that role → the full host.
+ *
+ * Basic credentials in a node URL (`https://user:password@host`) are sent as
+ * that node's `Authorization` header; the request itself goes to the URL
+ * without them. An `Authorization` header in `fetchOptions.headers` takes
+ * precedence.
  *
  * @param url FullNode base URL. Defaults to the chain's `full` RPC URL.
  */
@@ -262,14 +327,21 @@ export function http(
     // The config `apiKey` is the documented channel and wins over any header
     // spelling of the same key, so exactly one key is ever sent.
     if (apiKey) headers.set('TRON-PRO-API-KEY', apiKey)
-    // fetch's default redirect mode (`follow`) re-sends custom headers —
-    // including `TRON-PRO-API-KEY` — to whatever cross-origin target a 30x
-    // names, leaking the key. Refuse redirects unless the caller explicitly
-    // opts in via `fetchOptions.redirect`.
+    // Redirects are not followed unless `fetchOptions.redirect` says so;
+    // fetch's own default is `follow`.
     const mergedFetchOptions = {
       ...fetchOptions,
       redirect: fetchOptions?.redirect ?? 'error',
       headers,
+    }
+
+    // Credentials in a node URL are sent as that node's `Authorization`
+    // header, and the request goes to the URL without them. A caller's own
+    // `Authorization` header takes precedence.
+    const targets = {
+      full: parseUrl(fullUrl),
+      solidity: parseUrl(solidityUrl),
+      event: parseUrl(eventUrl),
     }
 
     return createTransport(
@@ -279,13 +351,14 @@ export function http(
         async request(args: TronRequestArgs, options) {
           const node: TronNode = args.node ?? 'full'
           const method = args.method ?? 'POST'
-          const base =
-            node === 'solidity'
-              ? solidityUrl
-              : node === 'event'
-                ? eventUrl
-                : fullUrl
+          const { url: base, authorization } = targets[node]
           const requestUrl = resolveUrl(base, node, args.path)
+          let requestOptions: typeof mergedFetchOptions = mergedFetchOptions
+          if (authorization && !headers.has('Authorization')) {
+            const authorized = new Headers(headers)
+            authorized.set('Authorization', authorization)
+            requestOptions = { ...mergedFetchOptions, headers: authorized }
+          }
           const requestBody =
             method === 'POST' ? stringify(args.body ?? {}) : undefined
 
@@ -339,7 +412,7 @@ export function http(
             let response: Response
             try {
               response = await fetchImpl(requestUrl, {
-                ...mergedFetchOptions,
+                ...requestOptions,
                 method,
                 ...(requestBody !== undefined ? { body: requestBody } : {}),
                 signal: controller.signal,

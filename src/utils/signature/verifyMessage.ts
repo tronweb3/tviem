@@ -1,6 +1,9 @@
 import { secp256k1 } from '@noble/curves/secp256k1'
 
-import { BaseError, type BaseErrorType } from '../../errors/base.js'
+import {
+  InvalidSignatureError,
+  type InvalidSignatureErrorType,
+} from '../../errors/signature.js'
 import type { ErrorType } from '../../errors/utils.js'
 import type { Address, AddressInput } from '../../types/address.js'
 import type { ByteArray, Hex, SignableMessage } from '../../types/misc.js'
@@ -13,11 +16,18 @@ import {
   publicKeyToAddress,
 } from '../address/publicKeyToAddress.js'
 import { type HashMessageErrorType, hashMessage } from './hashMessage.js'
-import type { Signature } from './sign.js'
+import type { SerializeSignatureParameters } from './sign.js'
 
-/** A signature accepted for recovery: a {@link Signature}, `0x`-prefixed or
- * bare wire-form hex (`r ++ s ++ v`, 130 chars), or a 65-byte array. */
-export type SignatureInput = Signature | Hex | ByteArray | string
+/**
+ * A signature accepted for recovery: its components (`r`, `s` and `v` or
+ * `yParity` — a {@link Signature} fits), `0x`-prefixed or bare wire-form hex
+ * (`r ++ s ++ v`, 130 chars), or a 65-byte array.
+ */
+export type SignatureInput =
+  | SerializeSignatureParameters
+  | Hex
+  | ByteArray
+  | string
 
 function toComponents(signature: SignatureInput): {
   r: bigint
@@ -25,11 +35,11 @@ function toComponents(signature: SignatureInput): {
   recovery: number
 } {
   if (typeof signature === 'object' && 'r' in signature) {
-    const { r, s, v, recovery } = signature
+    const { r, s, v, yParity } = signature
     return {
       r: BigInt(r),
       s: BigInt(s),
-      recovery: recovery ?? toRecovery(v),
+      recovery: toRecovery(v !== undefined ? Number(v) : yParity),
     }
   }
   const bytes =
@@ -37,7 +47,7 @@ function toComponents(signature: SignatureInput): {
       ? hexToWireBytes(signature)
       : (signature as ByteArray)
   if (bytes.length !== 65)
-    throw new BaseError(
+    throw new InvalidSignatureError(
       `Invalid signature length: ${bytes.length} bytes. Expected 65 bytes (r ++ s ++ v).`,
     )
   const r = bytesToBigInt(bytes.subarray(0, 32))
@@ -49,10 +59,12 @@ function toComponents(signature: SignatureInput): {
  * Maps a recovery byte to the raw recovery id. The accepted set is exactly
  * `{0, 1, 27, 28}` — bare recovery ids and their Ethereum-offset forms.
  */
-function toRecovery(v: number): number {
+function toRecovery(v: number | undefined): number {
   if (v === 0 || v === 1) return v
   if (v === 27 || v === 28) return v - 27
-  throw new BaseError(`Invalid recovery value: ${v}. Expected 0, 1, 27 or 28.`)
+  throw new InvalidSignatureError(
+    `Invalid recovery value: ${v}. Expected 0, 1, 27 or 28.`,
+  )
 }
 
 const wireHex = /^[0-9a-fA-F]{130}$/
@@ -64,7 +76,7 @@ function hexToWireBytes(hex: string): ByteArray {
   // `Number.parseInt('zz', 16)` is NaN, which a typed array stores as 0 — both
   // would turn a malformed string into a "valid" 65-byte signature.
   if (!wireHex.test(clean))
-    throw new BaseError(
+    throw new InvalidSignatureError(
       `Invalid signature hex: expected 130 hex characters (r ++ s ++ v), got ${clean.length}.`,
     )
   const out = new Uint8Array(65)
@@ -88,7 +100,7 @@ export type RecoverPublicKeyParameters = {
 
 export type RecoverPublicKeyReturnType = Hex
 
-export type RecoverPublicKeyErrorType = BaseErrorType | ErrorType
+export type RecoverPublicKeyErrorType = InvalidSignatureErrorType | ErrorType
 
 /**
  * Recovers the uncompressed (65-byte, `0x04`-prefixed) secp256k1 public key
@@ -165,22 +177,21 @@ export type VerifyMessageErrorType =
 /**
  * Verifies that `address` produced the TIP-191 signature over `message`.
  *
- * Recovers the signer with {@link recoverMessageAddress} and compares it to
- * `address` across all TRON address forms. Returns `false` (never throws) if
- * the signature is malformed or does not match.
+ * Recovers the signer and compares it to `address` across all TRON address
+ * forms. Returns `false` if the signature is malformed or does not match.
  *
  * @returns `true` if the signature is valid for `address`, otherwise `false`.
+ * @throws If the message cannot be hashed, including when `message.raw` is malformed.
  */
 export function verifyMessage({
   message,
   signature,
   address,
 }: VerifyMessageParameters): boolean {
+  const hash = hashMessage(message, 'bytes')
   try {
-    return isAddressEqual(
-      recoverMessageAddress({ message, signature }),
-      address,
-    )
+    const publicKey = recoverPublicKey({ hash, signature })
+    return isAddressEqual(publicKeyToAddress(publicKey), address)
   } catch {
     return false
   }
